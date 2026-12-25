@@ -1,0 +1,10 @@
+{
+  "name": "gbrain-crash-test",
+  "version": "0.1.0",
+  "description": "Tries to make a gbrain brain lose something, on PGLite, Postgres and the Rust engine",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "scripts": { "test": "bun test", "crash-test": "bun crash-test.ts" },
+  "engines": { "bun": ">=1.4.4" }
+}
