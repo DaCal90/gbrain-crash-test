@@ -43,7 +43,7 @@ export async function fullDisk(trial: Trial): Promise<void> {
       for (let i = 0, after = 0; i < 600 && after < 10; i++, after += felt ? 1 : 0) {
         try {
           const entry = await worker.step(agent); if (entry?.answer === 'ok') continue;
-          if (entry) felt ||= worker.last.match(/no space left|disk full|could not extend|storage_error|poisoned/i)?.[0] ?? '';
+          if (entry) felt ||= worker.last.match(/no space left|disk full|disk error|could not extend|storage_error|poisoned/i)?.[0] ?? '';
         } catch (error) { if (!(error instanceof Died)) throw error; felt ||= 'the program is gone'; break; }
       }
     } finally { empty(); }

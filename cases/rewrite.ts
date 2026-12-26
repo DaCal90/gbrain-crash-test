@@ -14,20 +14,20 @@ const ADDED: Record<string, (words: string) => string> = {
 };
 /** Below the text and above the tables that gbrain keeps in the page. */
 export function below(whole: string, added: string): string {
-  const at = whole.search(/\n+(?:## (?:Facts|Takes|Timeline)|<!--)/), end = at < 0 ? whole.length : at;
+  const at = whole.search(/\n+(?:## (?:Links|Facts|Takes|Timeline)|<!--)/), end = at < 0 ? whole.length : at;
   return `${whole.slice(0, end).trimEnd()}\n\n${added}${whole.slice(end) || '\n'}`;
 }
 
 export async function rewrite(trial: Trial): Promise<void> {
-  const { brain, random, seed } = trial, agent = await brain.agent(); let text = `Alice runs the harbor. ${line(seed, PAGE, 0)}`;
+  const { brain, random, seed } = trial, agent = await brain.agent(), kinds = (['fact', 'take', 'grade', 'date'] as const).filter(kind => brain.can.includes(kind)); let text = `Alice runs the harbor. ${line(seed, PAGE, 0)}`;
   await trial.write('save', PAGE, text, () => brain.save(agent, PAGE, text));
-  for (const kind of ['fact', 'take', 'grade', 'date'] as const) await trial.keep(kind, PAGE, agent);
+  for (const kind of kinds) await trial.keep(kind, PAGE, agent);
   await trial.lookWith(agent, 'before anything changes');
   for (const [i, what] of shuffled(random, Object.keys(ADDED)).entries()) {
-    const added = ADDED[what]!(line(seed, PAGE, i + 1)), quoted = random() < 0.5; text = `${text}\n\n${added}`;
+    const added = ADDED[what]!(line(seed, PAGE, i + 1)), quoted = random() < 0.5 && brain.can.includes('quotes'); text = `${text}\n\n${added}`;
     await trial.write(`add ${what}`, PAGE, text, () => brain.edit(agent, PAGE, whole => below(whole, added), quoted));
     await trial.lookWith(agent, `an agent read the page, added ${what} and wrote it back${quoted ? ', quotation lines and all' : ''}`);
-    await trial.keep(pick(random, ['fact', 'take', 'grade', 'date'] as const), PAGE, agent);
+    await trial.keep(pick(random, kinds), PAGE, agent);
   }
   await agent.close(); await trial.look('after the agent was closed');
 }

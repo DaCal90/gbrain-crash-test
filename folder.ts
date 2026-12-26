@@ -9,8 +9,6 @@ import type { Entry } from './journal.ts';
 import { between, body, cut, note } from './text.ts';
 import type { Trial } from './trial.ts';
 
-const SYNC = ['sync', '--source', 'notes', '--no-embed', '--no-pull'];
-
 export class Folder {
   /** Where each note is now. A note keeps its title wherever it goes, so the judge knows it under any name. */
   readonly at = new Map<string, string>();
@@ -45,13 +43,13 @@ export class Folder {
 
   /** Tell gbrain about the folder. */
   async connect(): Promise<void> {
-    const ran = await this.trial.brain.run(['sources', 'add', 'notes', '--path', this.path]); if (ran.code !== 0) throw new Error(`sources add: ${cut(ran.out, -400)}`);
+    const ran = await this.trial.brain.connect(this.path); if (ran.code !== 0) throw new Error(`sources add: ${cut(ran.out, -400)}`);
   }
   async sync(more: readonly string[] = [], kill?: Kill): Promise<Ran> {
     // gbrain can only read each file as it is now, and not what stood there in between.
     const last = new Map(this.untold.map(entry => [entry.slug, entry]));
     for (const entry of this.untold) if (last.get(entry.slug) !== entry) this.trial.journal.answered(entry, 'unread'); this.untold = [...last.values()];
-    const ran = await this.trial.brain.run([...SYNC, ...more], kill); this.trial.say(['sync', ...more, ...(kill ? [`kill after ${kill.after} ms`] : [])].join(' '), ran);
+    const ran = await this.trial.brain.sync(this.path, more, kill); this.trial.say(['sync', ...more, ...(kill ? [`kill after ${kill.after} ms`] : [])].join(' '), ran);
     if (ran.code === 0) { for (const entry of this.untold) this.trial.journal.answered(entry, 'ok'); this.untold = []; }
     return ran;
   }

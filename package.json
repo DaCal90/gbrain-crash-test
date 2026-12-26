@@ -1,7 +1,7 @@
 {
   "name": "gbrain-crash-test",
   "version": "0.1.0",
-  "description": "Tries to make a gbrain brain lose something, on PGLite, Postgres and the Rust engine",
+  "description": "Tries to make a gbrain brain lose something, on PGLite, Postgres and the two Rust engines",
   "license": "MIT",
   "type": "module",
   "private": true,

@@ -46,6 +46,6 @@ export class Worker {
 /** A page that nobody touches afterwards, with one of everything beside it and a fact that was taken back. */
 export async function keepsake(trial: Trial, agent: Agent): Promise<void> {
   const page = 'people/carol-example'; await new Worker(trial).save(agent, page);
-  for (const kind of ['fact', 'fact', 'grade', 'date'] as const) await trial.keep(kind, page, agent);
+  for (const kind of (['fact', 'fact', 'grade', 'date'] as const).filter(kind => trial.brain.can.includes(kind))) await trial.keep(kind, page, agent);
   await trial.forget(agent, page);
 }

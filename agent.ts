@@ -19,7 +19,8 @@ function groupLives(pid: number): boolean { try { return process.kill(-pid, 0); 
 export function killGroup(pid: number): void { try { process.kill(-pid, 'SIGKILL'); } catch { /* it ended by itself */ } }
 /** The same for every program of the brains below a folder. */
 export function killBelow(folder: string): void {
-  for (const [pid, { home, ended }] of running) if (`${home}/`.startsWith(`${folder}/`)) { killGroup(pid); if (ended) running.delete(pid); }
+  // The last one started goes first: an agent that sees its host gone would start another one.
+  for (const [pid, { home, ended }] of [...running].reverse()) if (`${home}/`.startsWith(`${folder}/`)) { killGroup(pid); if (ended) running.delete(pid); }
 }
 /** Ctrl-C: end them all and start no more. */
 export function stopAll(): void { over = true; killBelow(''); }
@@ -40,10 +41,13 @@ export class Died extends Error {}
 /** It was gone before the request could leave. */
 export class NeverSent extends Died {}
 
+/** A program that has the brain open and serves the one that the agent talks to. */
+export interface Host { child: ChildProcess; stop(): Promise<unknown> }
+
 export class Agent {
   private next = 0; private buffer = ''; private dead = false; private errors = '';
   private readonly waiting = new Map<number, { resolve(value: any): void; reject(error: Error): void }>();
-  private constructor(private readonly process: ChildProcess) {
+  private constructor(private readonly process: ChildProcess, private readonly host?: Host) {
     process.stdout!.setEncoding('utf8').on('data', (data: string) => {
       this.buffer += data;
       for (let end; (end = this.buffer.indexOf('\n')) >= 0; this.buffer = this.buffer.slice(end + 1)) {
@@ -59,8 +63,8 @@ export class Agent {
     // Its last answer may still be in the pipe when it is gone: `close` comes after that, unless something it started holds the pipe.
     process.once('exit', () => { this.dead = true; setTimeout(gone, 1_000); }).once('close', gone).once('error', gone); process.stdin!.on('error', () => {});
   }
-  static async start(command: readonly string[], env: Record<string, string>, cwd: string): Promise<Agent> {
-    const agent = new Agent(start(command, env, cwd, 'pipe'));
+  static async start(command: readonly string[], env: Record<string, string>, cwd: string, host?: Host): Promise<Agent> {
+    const agent = new Agent(start(command, env, cwd, 'pipe'), host);
     await agent.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'crash-test', version: '1' } });
     agent.process.stdin!.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
     return agent;
@@ -83,15 +87,22 @@ export class Agent {
     const text = (message.result?.content ?? []).map((part: { text?: string }) => part.text ?? '').join('\n') || JSON.stringify(message.error ?? message.result);
     const ok = !message.error && !message.result?.isError && !PENDING.test(text); return { ok, text, undecided: !ok && !refuses(text) };
   }
+  /** Whether the program that has the brain open is gone. */
+  get gone(): boolean { const { child } = this.host ?? {}; return child ? child.exitCode !== null || child.signalCode !== null : this.dead; }
   /** kill -9 on the program and everything it started; resolves once it is gone, with whether that is what ended it. */
-  kill(): Promise<boolean> {
-    if (this.dead) return Promise.resolve(false);
-    return new Promise(resolve => { this.process.once('exit', (_, signal) => resolve(signal === 'SIGKILL')); killGroup(this.process.pid!); });
+  async kill(): Promise<boolean> {
+    const end = (child: ChildProcess) => new Promise<boolean>(resolve => {
+      if (child.exitCode !== null || child.signalCode !== null) { resolve(false); return; } child.once('exit', (_, signal) => resolve(signal === 'SIGKILL')); killGroup(child.pid!);
+    });
+    // Both in the same instant, the agent before its host, for the same reason.
+    const [self, host] = await Promise.all([this.dead ? false : end(this.process), this.host && end(this.host.child)]); return host ?? self;
   }
   /** Ends as when the person closes their agent. */
   async close(): Promise<void> {
-    if (this.dead) return;
-    const ended = new Promise<void>(resolve => this.process.once('exit', () => resolve())); this.process.stdin!.end();
-    await Promise.race([ended, Bun.sleep(15_000).then(() => this.kill())]);
+    if (!this.dead) {
+      const ended = new Promise<void>(resolve => this.process.once('exit', () => resolve())); this.process.stdin!.end();
+      await Promise.race([ended, Bun.sleep(15_000).then(() => this.kill())]);
+    }
+    if (this.host) await this.host.stop();   // or the one that the agent started when it was gone
   }
 }

@@ -2,10 +2,13 @@
 import type { Entry, Kept } from './journal.ts';
 import { body, cut, line, marker, shuffled, withoutAccents } from './text.ts';
 
-export type Check = 'kept' | 'whole' | 'gone' | 'nothing invented' | 'found' | 'goes on';
+export type Check = 'kept' | 'whole' | 'gone' | 'nothing invented' | 'found' | 'goes on' | 'same';
 export interface Finding { check: Check; slug: string; what: string }
-/** `place`: the name of the page in the brain now. */
-export interface Page { body: string; place: string }
+/**
+ * `place`: the name of the page in the brain now. `title`: what it says there, where the case saved each page under its name. `hidden`: the
+ * command line shows it and an agent doesn't get it, though nobody asked for that. `composed`: the engine's import writes an accent and its letter as one character.
+ */
+export interface Page { body: string; place: string; title?: string; hidden?: boolean; composed?: boolean }
 /** Every page that can be read now, by its title: the name this tool gave it, which it keeps when it moves. */
 export type Pages = ReadonlyMap<string, Page>;
 /** One thing the program shows beside a page: its words, and `as` in the sense of the journal. */
@@ -31,8 +34,12 @@ export function lastWords(requests: readonly Entry[]): Entry[] {
     (entry.n >= 0 && other.base !== undefined && other.base !== entry.base && other.sent > entry.sent))));
 }
 /** How many characters two texts have in common at the start. */
-const common = (a: string, b: string): number => { let i = 0; while (i < a.length && a[i] === b[i]) i++; return i; };
+export const common = (a: string, b: string): number => { let i = 0; while (i < a.length && a[i] === b[i]) i++; return i; };
 const textOf = (seed: string, { slug, rev, size, text }: Entry): string | null => rev === null ? null : text ?? body(seed, slug, rev, size);
+/** Whether the page reads as this request left it. */
+function holds(seed: string, entry: Entry, page?: Page): boolean {
+  const text = textOf(seed, entry), now = page?.body.trim() ?? null; return text === now || (page?.composed === true && text?.normalize('NFC') === now);
+}
 
 /** `where`: the name a page should have now, when the case moves pages around. */
 export function judgePages(seed: string, journal: readonly Entry[], pages: Pages, where?: (title: string) => string | undefined): Finding[] {
@@ -42,13 +49,15 @@ export function judgePages(seed: string, journal: readonly Entry[], pages: Pages
     // Two changes on top of the same version: the second never saw the first, so gbrain had to refuse one of them.
     const based = Map.groupBy(requests.filter(entry => entry.answer === 'ok' && entry.base), entry => entry.base!);
     for (const [base, both] of based) if (both.length > 1) say('kept', `${both.length} changes were all accepted on top of version ${base}`);
-    if (allowed.some(entry => textOf(seed, entry) === now)) {
+    if (allowed.some(entry => holds(seed, entry, page))) {
       const place = where?.(slug);
       if (page && place !== undefined && withoutAccents(page.place) !== withoutAccents(place)) say('kept', `is named ${page.place}: should be ${place}`);
+      if (page?.hidden) say('kept', "isn't given to an agent any more: get_page says not_found, and the command line shows it");
+      if (page?.title !== undefined && page.title !== slug) say('whole', `has another title: ${cut(JSON.stringify(page.title), 80)}`);
       continue;
     }
     const should = allowed.map(entry => entry.rev === null ? 'gone' : `revision ${entry.rev}`).join(' or ');
-    const older = requests.find(entry => entry.rev !== null && textOf(seed, entry) === now);
+    const older = requests.find(entry => entry.rev !== null && holds(seed, entry, page));
     if (now === null) say('kept', `lost: should be ${should}`);
     else if (!older) {
       const best = Math.max(...requests.map(entry => common(textOf(seed, entry) ?? '', now)));
@@ -64,7 +73,7 @@ export function judgePages(seed: string, journal: readonly Entry[], pages: Pages
 /** The requests that the pages are now as they left them. */
 export function winners(seed: string, journal: readonly Entry[], pages: Pages): Entry[] {
   return [...Map.groupBy(journal.filter(entry => !entry.record), entry => entry.slug)].flatMap(([slug, requests]) => {
-    const now = pages.get(slug)?.body.trim() ?? null; return lastWords(requests).filter(entry => entry.n >= 0 && textOf(seed, entry) === now).slice(0, 1);
+    return lastWords(requests).filter(entry => entry.n >= 0 && holds(seed, entry, pages.get(slug))).slice(0, 1);
   });
 }
 
@@ -92,8 +101,8 @@ export function judgeRecords(seed: string, journal: readonly Entry[], shown: rea
 /** Up to ten pages that are as they should be, each with a word that only it has. */
 export function askable(seed: string, journal: readonly Entry[], pages: Pages, random: () => number): { place: string; word: string }[] {
   const right = [...Map.groupBy(journal.filter(entry => !entry.record), entry => entry.slug)].flatMap(([slug, requests]) => {
-    const page = pages.get(slug), entry = lastWords(requests).find(entry => entry.rev !== null && page?.body.trim() === textOf(seed, entry));
-    const word = entry && (entry.text ? entry.text.match(/marker (\w+)/)?.[1] : marker(seed, slug, entry.rev!)); return page && word ? [{ place: page.place, word }] : [];
+    const page = pages.get(slug), entry = lastWords(requests).find(entry => entry.rev !== null && page && holds(seed, entry, page));
+    const word = entry && (entry.text ? entry.text.match(/marker (\w+)/)?.[1] : marker(seed, slug, entry.rev!)); return page && !page.hidden && word ? [{ place: page.place, word }] : [];
   });
   return shuffled(random, right).slice(0, 10);
 }

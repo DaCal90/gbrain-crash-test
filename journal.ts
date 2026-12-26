@@ -6,6 +6,8 @@ import { cut } from './text.ts';
 
 /** A line kept beside a page. A grade says how a take turned out. */
 export type Kept = 'fact' | 'take' | 'grade' | 'date';
+/** Everything that can be added to a page without writing its text. */
+export type Beside = Kept | 'link' | 'tag';
 /** The day of every date, and the verdict of every grade. */
 export const DAY = '2026-11-30', VERDICT = 'correct';
 /**
@@ -13,7 +15,7 @@ export const DAY = '2026-11-30', VERDICT = 'correct';
  * For a `record`, `slug` is a name of ours, `page` says where it belongs, and `as` is the part that isn't words: a day, or a verdict and its take.
  * `base` is the version of the page that the request was made on top of, `made` the version it became. `seen`: when a look last found it.
  */
-export interface Request { op: string; slug: string; rev: number | null; size?: number; text?: string; record?: Kept; page?: string; as?: string; base?: string; client?: number }
+export interface Request { op: string; slug: string; rev: number | null; size?: number; text?: string; record?: Beside; page?: string; as?: string; base?: string; client?: number }
 /** ok: done. refused: nothing was done. unread: it never reached gbrain. unknown: gbrain never said. */
 export type Answer = 'ok' | 'refused' | 'unread' | 'unknown';
 export interface Entry extends Request { n: number; sent: number; answered?: number; answer?: Answer; said?: string; made?: string; seen?: number }

@@ -34,5 +34,6 @@ export async function unreadable(trial: Trial): Promise<void> {
     } finally { end(); }
     await folder.mustSync(); await trial.look(`${trouble}, and after it is readable again`);
   }
+  if (!trial.brain.can.includes('sync')) { trial.said.push('not done: a real deletion, which an import passes over'); return; }
   folder.remove(pick(random, [...folder.at.keys()])); folder.commit('one page deleted'); await folder.mustSync(); await trial.look('after a real deletion');
 }

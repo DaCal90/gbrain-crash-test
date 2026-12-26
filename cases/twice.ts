@@ -15,13 +15,13 @@ export async function twice(trial: Trial): Promise<void> {
       const entry = journal.sent({ op: 'save', slug: name, rev: journal.entries.length + 1, size: between(random, 100, 900) });
       writeFileSync(join(docs, `${name}.md`), note(name, body(seed, name, entry.rev!, entry.size))); return entry;
     });
-    const ran = await brain.run(['import', docs, '--no-embed']); trial.say('import', ran);
-    if (ran.code !== 0 || !ran.out.includes(' 0 errors')) throw new Error(`import: ${cut(ran.out, -400)}`);
+    const ran = await brain.bring(docs); trial.say('import', { code: null, out: ran.text });
+    if (!ran.ok) throw new Error(`import: ${cut(ran.text, -400)}`);
     for (const entry of entries) journal.answered(entry, 'ok');
   };
   await bring(...NAMES);
   for (let round = 1; round <= 2; round++) {
-    const agent = await brain.agent(); for (const kind of ['date', 'fact', 'take', 'grade'] as const) await trial.keep(kind, pick(random, NAMES), agent); await agent.close();
+    const agent = await brain.agent(); for (const kind of (['date', 'fact', 'take', 'grade'] as const).filter(kind => brain.can.includes(kind))) await trial.keep(kind, pick(random, NAMES), agent); await agent.close();
     await trial.look(`round ${round}, before the import`);
     await bring(); await trial.look('the same documents were imported again');
     await bring(pick(random, NAMES)); await trial.look('one document changed and all were imported again');

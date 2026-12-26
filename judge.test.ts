@@ -32,6 +32,13 @@ test('a deleted page that came back', () => expect(wrong(story, { ...right, b: b
 test('a page half old and half new', () => expect(wrong(story, { ...right, a: body(S, 'a', 2).slice(0, 80) + body(S, 'a', 1).slice(80) })).toEqual(['whole: a']));
 test('an empty page', () => expect(wrong(story, { ...right, c: '' })).toEqual(['whole: c']));
 test('one changed character', () => expect(wrong(story, { ...right, c: right.c.replace('Marker', 'marker') })).toEqual(['whole: c']));
+test('accents written as one character are the same text only after an import that writes them so', () => {
+  const rev = [1, 2, 3, 4, 5, 6, 7, 8, 9].find(rev => /e\u0301/.test(body(S, 'd', rev, 2_000)))!, typed = body(S, 'd', rev, 2_000), entries = run(j => { j.answered(j.sent({ op: 'save', slug: 'd', rev, size: 2_000 }), 'ok'); });
+  const page = { body: typed.normalize('NFC'), place: 'd' };
+  expect(names(judgePages(S, entries, new Map([['d', page]])))).toEqual(['whole: d']);
+  expect(names(judgePages(S, entries, new Map([['d', { ...page, composed: true }]])))).toEqual([]);
+  expect(names(judgePages(S, entries, new Map([['d', { ...page, body: `${page.body}.`, composed: true }]])))).toEqual(['whole: d']);
+});
 test('a page nobody saved', () => expect(wrong(story, { ...right, z: 'hello' })).toEqual(['nothing invented: z']));
 test('a moved page that still has its old name', () => {
   const moved = (slug: string) => slug === 'a' ? 'archive/a' : slug;
