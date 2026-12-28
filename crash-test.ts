@@ -20,6 +20,7 @@ import { unreadable, userNeeds } from './cases/unreadable.ts';
 import { upgrade } from './cases/upgrade.ts';
 import { Database, Gbrain, ROOT, RUN, type Brain, type Kind, type Skill } from './gbrain.ts';
 import type { Beside } from './journal.ts';
+import { judge } from './judge.ts';
 import { RustBrain } from './rust.ts';
 import { RustNextBrain } from './rust-next.ts';
 import { hide, withoutAddresses } from './text.ts';
@@ -38,7 +39,7 @@ interface Case {
   run(trial: Trial, ...others: Trial[]): Promise<void>; brain: Kind; smallDisk?: true;
   /** One run on all the engines given, to compare them. */
   together?: true;
-  /** What it needs besides pages, if the engine has it. A run in which gbrain never kept one of these beside a page tested only a part. */
+  /** What it needs besides pages, if the engine has it. A run in which gbrain never acknowledged one of these tested only a part. */
   keeps?: readonly Beside[]; onPostgres?: 'text only';
   /** What else it does where the engine can. */
   uses?: readonly Skill[];
@@ -59,7 +60,7 @@ export const CASES: Record<string, Case> = {
   'renames-unmanaged': { run: renames, brain: 'unmanaged', keeps: ALL, onPostgres: 'text only', not: NO_SYNC },
   rewrite: { run: rewrite, brain: 'managed', keeps: ALL, uses: ['quotes'], not: { 'rust-next': NO_FACTS } },
   revert: { run: revert, brain: 'managed', keeps: ALL, not: { rust: 'gbrain-next keeps no earlier versions yet', 'rust-next': 'gbrain shows no earlier versions on it yet' } },
-  'three-writers': { run: threeWriters, brain: 'managed' },
+  'three-writers': { run: threeWriters, brain: 'managed', keeps: ['fact', 'date'] },
   kill: { run: kill, brain: 'managed' },
   clock: { run: clock, brain: 'managed', keeps: ['fact', 'grade', 'date'], not: { 'rust-next': NO_CLEANUP }, needs: clockNeeds },
   backup: { run: backup, brain: 'managed', keeps: ['fact', 'grade', 'date'], not: { postgres: 'gbrain leaves this to pg_dump', rust: 'gbrain-next has no backup yet', 'rust-next': 'gbrain has no backup of it yet' } },
@@ -79,41 +80,48 @@ let homes = 0;
 /** One case with one seed on a new brain, or on one of each engine: gbrain notices, and refuses, a managed brain that was copied. */
 async function runOne(engines: readonly Engine[], name: string, seed: string, folder: string, o: Options) {
   const it = CASES[name]!, began = performance.now(), leftovers: (() => Promise<void> | void)[] = [], trials: Trial[] = [];
-  let broke: string | undefined, untested: string | undefined, cleanupError: string | undefined;
+  let broke: string | undefined, untested: string | undefined; const left: string[] = [];
   try {
     const unfit = it.smallDisk && diskNeeds(o['small-disk']); if (unfit) throw new Error(`the small disk has changed: it needs ${unfit}`);
     const place = it.smallDisk ? mkdtempSync(join(o['small-disk']!, `crash-test-${RUN}-`)) : folder;
     const brains = await allOf(engines.map(async (engine): Promise<Brain> => {
       // A short name: the Rust engines have a socket in there, and its whole path may be 103 characters long.
-      const home = join(place, String(++homes)); leftovers.push(() => { killBelow(home); rmSync(it.smallDisk ? place : home, { recursive: true, force: true }); });
+      const home = join(place, String(++homes)), all = it.smallDisk ? place : home; leftovers.push(() => { killBelow(home); try { rmSync(all, { recursive: true, force: true }); } catch (error) { throw new Error(`${all} is still there: ${(error as Error).message}`); } });
       const database = engine === 'postgres' ? new Database(o.postgres!) : undefined; if (database) { leftovers.push(() => database.drop()); await database.create(); }
       if (engine === 'rust') return RustBrain.create(o['gbrain-next']!, home);
       if (engine === 'rust-next') return RustNextBrain.create(o.checkout!, o['gbrain-engine']!, home);
       return Gbrain.create(engine, it.brain === 'older' ? o.from! : o.checkout!, home, it.brain, database);
     }));
-    for (const brain of brains) trials.push(new Trial(brain, name, seed, folder, { checkout: o.checkout!, postgres: o.postgres, next: o['gbrain-next'] }, leftovers));
+    for (const brain of brains) {
+      const trial = new Trial(brain, name, seed, folder, { checkout: o.checkout!, postgres: o.postgres, next: o['gbrain-next'] }, leftovers), { journal } = trial; trials.push(trial);
+      leftovers.push(() => { try { journal.close(); } catch (error) { throw new Error(`the journal ${journal.path} may lack its last lines: ${(error as Error).message}`); } });
+    }
     const [first, ...others] = trials as [Trial, ...Trial[]]; await it.run(first, ...others);
+    if (!it.together) await first.search();   // `same` reads and searches by itself: it compares more
     for (const trial of trials) {
-      await trial.search(); const { brain, journal: { entries } } = trial, changes = entries.filter(entry => !entry.record), did = changes.filter(entry => entry.answer === 'ok').length;
+      const { brain, journal: { entries } } = trial, changes = entries.filter(entry => !entry.record), did = changes.filter(entry => entry.answer === 'ok').length;
       const what = engines.length > 1 ? `gbrain on ${brain.engine}` : 'gbrain';
-      if (!did || (!it.smallDisk && did < changes.length / 2)) throw new NotTested(`${what} did only ${did} of ${changes.length} changes to pages`);
+      if (!did || (!it.smallDisk && did < changes.length / 2)) throw new NotTested(`${what} acknowledged only ${did} of ${changes.length} changes to pages`);
       const missing = brain.engine === 'postgres' && it.onPostgres ? [] : it.keeps?.filter(kind => brain.can.includes(kind) && !entries.some(entry => entry.record === kind && entry.answer === 'ok')) ?? [];
-      if (missing.length) throw new NotTested(`${what} never kept a ${missing.join(' or a ')}`);
+      if (missing.length) throw new NotTested(`${what} never acknowledged a ${missing.join(' or a ')}`);
     }
   } catch (error) { if (error instanceof NotTested) untested = error.message; else broke = withoutAddresses(String((error as Error).stack ?? error)); }
-  finally { for (const trial of trials) trial.journal.close(); for (const clear of leftovers) try { await clear(); } catch (error) { cleanupError = withoutAddresses(`couldn't clear up: ${error}`); } }
+  finally { for (const clear of leftovers) try { await clear(); } catch (error) { left.push(withoutAddresses(`couldn't clear up: ${(error as Error).message}`)); } }
+  // An answer that came after the last reading of a page, a refusal for example, can show that what was read then can't be right.
+  for (const trial of trials) trial.add('at the end', judge(trial.journal));
   const entries = trials.flatMap(trial => trial.journal.entries), refused = entries.filter(entry => entry.answer === 'refused'), open = entries.filter(entry => !entry.answer || entry.answer === 'unknown');
-  const done = new Set(entries.filter(entry => entry.answer === 'ok').map(entry => entry.op)), several = trials.length > 1;
+  const acknowledged = new Set(entries.filter(entry => entry.answer === 'ok').map(entry => entry.op)), cleanupError = left.length ? left.join('\n') : undefined;
   const lacks = (brains: Iterable<Brain>) => [...brains].flatMap(brain => { const skills = [...it.keeps ?? [], ...it.uses ?? []].filter(skill => !brain.can.includes(skill)); return skills.length ? [`${skills.join(', ')} on ${brain.engine}`] : []; });
   return {
     engine: engines.join(','), case: name, seed, seconds: Math.round((performance.now() - began) / 100) / 10,
-    findings: trials.flatMap(({ brain, findings }) => findings.map(one => several && one.check !== 'same' ? { ...one, slug: `${one.slug} on ${brain.engine}` } : one)),
-    broke: broke ?? cleanupError, untested, cleanupError,
+    findings: trials.flatMap(({ findings }) => findings), broke: broke ?? cleanupError, untested, cleanupError,
+    /** What is still there of this run, because it couldn't be cleared away, one by one. */
+    left,
     /** What the case would do, and an engine can't; and what wasn't looked at in the brain that another one became. */
     without: lacks(trials.map(trial => trial.brain)), unchecked: lacks(trials.flatMap(trial => [...trial.looked.values()])),
     only: trials.some(trial => trial.brain.engine === 'postgres') ? it.onPostgres : undefined,
     apart: trials.flatMap(trial => trial.apart),
-    requests: entries.length, never: [...new Set(entries.map(entry => entry.op))].filter(op => !done.has(op)),
+    requests: entries.length, never: [...new Set(entries.map(entry => entry.op))].filter(op => !acknowledged.has(op)),   // a reading may have shown it all the same
     refused: refused.length, unanswered: open.length,
     said: [...trials.flatMap(trial => trial.said), ...[...refused, ...open.slice(0, 5)].map(({ op, slug, said, answer }) => `${answer === 'refused' ? answer : 'no answer'}: ${op} ${slug}: ${said?.slice(0, 200) ?? 'it said nothing'}`)],
   };
@@ -160,22 +168,24 @@ if (import.meta.main) {
     if (brain === 'older') words.push('--from', o.from!); if (smallDisk) words.push('--small-disk', o['small-disk']!);
     return words.map(quoted).join(' ') + (on.includes('postgres') || name === 'move' ? ' --postgres "$CRASHTEST_PG"' : '');
   };
+  const wrong = (row: Row) => !!row.broke || row.findings.length > 0;
   const tell = (row: Row) => {
     const how = row.broke ? 'BROKE' : row.findings.length ? 'FAIL ' : row.untested ? 'void ' : 'ok   ';
     console.log(`${how} ${row.engine} ${row.case} seed ${row.seed}: ${row.requests} requests, ${row.refused} refused, ${row.unanswered} without an answer, ${row.seconds} s`
-      + (row.never.length ? `; never done: ${row.never.join(', ')}` : '') + (row.without.length ? `; not supported: ${row.without.join('; ')}` : '') + (row.unchecked.length ? `; not checked: ${row.unchecked.join('; ')}` : '') + (row.only ? `; ${row.only} on postgres` : ''));
+      + (row.never.length ? `; never acknowledged: ${row.never.join(', ')}` : '') + (row.without.length ? `; not supported: ${row.without.join('; ')}` : '') + (row.unchecked.length ? `; not checked: ${row.unchecked.join('; ')}` : '') + (row.only ? `; ${row.only} on postgres` : ''));
     for (const one of row.findings.slice(0, 8)) console.log(`        ${one.check}: ${one.slug} ${one.what} (${one.during})`);
     if (row.findings.length > 8) console.log(`        and ${row.findings.length - 8} more`);
     for (const one of row.apart.slice(0, 5)) console.log(`        (${one})`);
     if (row.untested) console.log(`        ${row.findings.length ? 'ended early' : 'nothing tested'}: ${row.untested}`);
-    if (row.broke) console.log(`        ${row.broke.split('\n').slice(0, 4).join('\n        ')}`);
+    if (row.broke && row.broke !== row.cleanupError) console.log(`        ${row.broke.split('\n').slice(0, 4).join('\n        ')}`);
+    for (const one of row.left) console.log(`        ${one}`);
     if (o.verbose) for (const line of row.said) console.log(`        . ${line}`);
-    if (row.broke || row.findings.length) console.log(`        again: ${again(row)}`);
+    if (wrong(row)) console.log(`        again: ${again(row)}`);
   };
   let stopped = false;
   const work = async (queue: typeof jobs) => {
     for (let job; (job = queue.shift());) { const row = await runOne(job.engines, job.name, job.seed, root, o);
-      if (stopped) { if (row.cleanupError) console.error(`${row.engine} ${row.case} seed ${row.seed}: ${row.cleanupError}`); return; }
+      if (stopped) { for (const one of row.left) console.error(`${row.engine} ${row.case} seed ${row.seed}: ${one}`); return; }
       rows.push(row); tell(row);
     }
   };
@@ -184,12 +194,12 @@ if (import.meta.main) {
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => { stopped = true; alone.length = others.length = 0; stopAll(); });
   await Promise.all(Array.from({ length: Number(o.lanes) }, () => work(others))); await work(alone);
   if (stopped) { rmSync(root, { recursive: true, force: true }); process.exit(130); }
-  const failed = rows.filter(row => row.broke || row.findings.length).length;
+  const failed = rows.filter(wrong).length;
   if (o.report) writeFileSync(o.report, JSON.stringify({ rows, skipped }, null, 1), { flag: 'wx' });
   if (failed) console.log(`journals: ${root}`); else rmSync(root, { recursive: true, force: true });
   const tested = (row: Row) => !row.untested || row.findings.length > 0, never = new Set(rows.map(row => `${row.engine} ${row.case}`));
   for (const row of rows) if (tested(row)) never.delete(`${row.engine} ${row.case}`);
   if (never.size) console.log(`never really tested: ${[...never].join(', ')}`);
-  console.log(`${rows.length} runs, ${failed} with something wrong, ${rows.filter(row => !tested(row)).length} void, ${skipped.length} cases skipped`);
+  console.log(`runs: ${rows.length}; with something wrong: ${failed}; void: ${rows.filter(row => !tested(row)).length}; cases skipped: ${skipped.length}`);
   process.exit(failed || never.size || !rows.length ? 1 : 0);
 }

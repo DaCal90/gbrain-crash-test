@@ -13,8 +13,8 @@ export async function upgrade(trial: Trial): Promise<void> {
   for (const title of NOTES.slice(0, 3)) for (const kind of ['fact', 'fact', 'date'] as const) await trial.keep(kind, title);
   folder.commit('what gbrain wrote in the notes'); await folder.mustSync(); await trial.look('before the upgrade');
   const kept = new Set(trial.journal.entries.filter(entry => entry.answer === 'ok').map(entry => entry.record));
-  if (!kept.has('fact') || !kept.has('date')) throw new NotTested('the older gbrain kept no facts, or no dates');
-  await trial.brain.run(['list']);   // an older `serve` can leave its lock behind, and the next command clears it
+  if (!kept.has('fact') || !kept.has('date')) throw new NotTested('the older gbrain acknowledged no facts, or no dates');
+  await trial.brain.everything(trial.door('right before the upgrade'));   // an older `serve` can leave its lock behind, and the next command clears it
 
   trial.brain = trial.brain.with({ checkout: given.checkout });
   const upgraded = await trial.brain.run(['post-upgrade']); trial.say('post-upgrade', upgraded);

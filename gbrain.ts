@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { Agent, killGroup, PATIENCE, refuses, start, type Reply } from './agent.ts';
-import { DAY, VERDICT, type Beside } from './journal.ts';
+import { DAY, VERDICT, type Beside, type Kept } from './journal.ts';
 import type { Hit, Page, Pages, Shown } from './judge.ts';
 import { cut, hide, note, withoutAddresses } from './text.ts';
 
@@ -14,10 +14,25 @@ export interface Ran { code: number | null; out: string; ms: number; killed: boo
  * with it, import a folder, sync one (which takes away the page of a file that is gone), clean up at night, show what an agent wrote as a quotation.
  */
 export type Skill = Beside | 'header' | 'import' | 'sync' | 'cleanup' | 'quotes';
-/** One page as an agent sees it: its Markdown, header and all, and what is beside it. A link is its kind and the page it goes to. */
-export interface Told { place: string; whole: string; title: string; type: string; beside: Omit<Shown, 'page'>[]; links: string[]; composed?: boolean }
-/** A deleted page has a revision too, for a while: gbrain asks for it before the name is used again. */
-export interface State { live: boolean; revision?: string }
+/**
+ * What one answer says. `pages`: what these pages are like, by their titles, or, where it is known by its place only, `at`; undefined for one that isn't there. `all`: there
+ * are no others. `beside`: lines beside pages, which are named by their places there. `of`: these are all there is of these kinds, beside this page or, where none is
+ * named, beside every one. `links`: all the links of a page.
+ */
+export interface Answer {
+  pages?: ReadonlyMap<string, Page | undefined>; at?: ReadonlyMap<string, Page | undefined>; all?: true;
+  beside?: readonly Shown[]; of?: { page?: string; kinds: readonly Kept[] }; links?: { page: string; links: readonly string[] };
+}
+/**
+ * The only door for what a program says of pages and of what is beside them. Whatever reads takes one, and hands every answer over before it asks the next question and
+ * before anybody else looks at it. Whatever writes reads nothing: it is given what was read.
+ */
+export type Tell = (answer: Answer) => void;
+/**
+ * What the next request on a page needs to know of it. `content`: all of it, as the program gave it. A deleted page has a revision too, for a while: gbrain asks for it
+ * before the name is used again. `unclear`: the program couldn't tell, and said this.
+ */
+export interface State { live: boolean; revision?: string; content?: string; type?: string; unclear?: string }
 /** One brain of one engine, in a folder of its own. */
 export interface Brain {
   readonly engine: string; readonly home: string; readonly kind: Kind;
@@ -37,40 +52,38 @@ export interface Brain {
   agent(): Promise<Agent>;
   save(agent: Agent, slug: string, text: string, revision?: string): Promise<Reply>;
   remove(agent: Agent, slug: string, revision?: string): Promise<Reply>;
-  /** Undefined when the program couldn't tell. */
-  state(agent: Agent, slug: string): Promise<State | undefined>;
-  /** Every page that can be read now, in one go. */
-  everything(): Promise<Pages>;
   /** One page, as an agent reads it. */
-  page(agent: Agent, slug: string): Promise<Page | undefined>;
+  state(agent: Agent, slug: string, tell: Tell): Promise<State>;
+  /** Every page that can be read now. */
+  everything(tell: Tell): Promise<void>;
   search(agent: Agent, word: string): Promise<Hit[]>;
   /** Keep a line beside a page: through an agent, or from the command line when there is none. */
   keep(kind: 'fact' | 'take' | 'date', slug: string, text: string, agent?: Agent): Promise<Reply>;
   /** Say that a take turned out right, and why. `take` is what the program answered when the take was kept. */
   grade(slug: string, take: Reply, text: string): Promise<Reply>;
   /** Everything beside a page. */
-  read(agent: Agent, slug: string): Promise<Omit<Shown, 'page'>[]>;
-  /** Take back a fact beside a page. */
-  forget(agent: Agent, slug: string, text: string): Promise<Reply>;
+  read(agent: Agent, slug: string, tell: Tell): Promise<void>;
+  /** Take back a fact beside a page. `id`: the number that the program gave it when it was read. */
+  forget(agent: Agent, slug: string, text: string, id?: number): Promise<Reply>;
   /**
-   * What an agent does: read the whole page, change it, send it all back. gbrain shows what an agent wrote as a quotation; `quoted` leaves
+   * What an agent does with a page it has read: change the whole of it and send it all back. gbrain shows what an agent wrote as a quotation; `quoted` leaves
    * its lines around the text, as gbrain allows.
    */
-  edit(agent: Agent, slug: string, change: (whole: string) => string, quoted?: boolean): Promise<Reply>;
+  edit(agent: Agent, slug: string, state: State, change: (whole: string) => string, quoted?: boolean): Promise<Reply>;
   /** Save a page as Markdown with a header. What was there before is replaced. */
-  write(agent: Agent, slug: string, whole: string): Promise<Reply>;
+  write(agent: Agent, slug: string, whole: string, state: State): Promise<Reply>;
   /** Change words of a page that are there once. */
-  change(agent: Agent, slug: string, from: string, to: string): Promise<Reply>;
+  change(agent: Agent, slug: string, from: string, to: string, state: State): Promise<Reply>;
   /** Make a link from one page to another, or take it away. */
   link(agent: Agent, from: string, to: string, kind: string, there: boolean): Promise<Reply>;
   tag(agent: Agent, slug: string, tag: string): Promise<Reply>;
-  /** Everything about each of these pages that is there. */
-  told(agent: Agent, slugs: readonly string[]): Promise<Map<string, Told>>;
+  /** Everything about each of these pages, one page after the other. gbrain gives the facts and takes of all pages first. */
+  told(agent: Agent, slugs: readonly string[], tell: Tell): Promise<void>;
   /** What a person does at the command line in a folder that gbrain reads. */
   discard(slug: string): Promise<Reply>;
   /** Earlier versions of a page with their text, newest first. */
   versions(slug: string): Promise<{ id: number; text: string }[]>;
-  revert(agent: Agent, slug: string, version: string): Promise<Reply>;
+  revert(agent: Agent, slug: string, version: string, state: State): Promise<Reply>;
   /** The same brain opened by another checkout, or the one in another folder. */
   with(other: { checkout?: string; home?: string }): Brain;
 }
@@ -107,12 +120,39 @@ export function byTitle(all: readonly (Page & { title: string })[]): Pages {
   for (const { title, ...page } of all) pages.set(pages.has(title) ? `${title} (second page with this title: ${page.place})` : title, page);
   return pages;
 }
+const NOTICES = /\n(?=\[gbrain |warning: )/;
 /** The JSON of an answer. Notices and warnings may stand around it. */
 function parsed(text: string): any {
-  for (const part of [text.split(/\n(?=\[gbrain |warning: )/)[0]!, ...text.split('\n')]) if (/^\s*[[{]/.test(part)) try { return JSON.parse(part); } catch { /* not this one */ }
+  for (const part of [text.split(NOTICES)[0]!, ...text.split('\n')]) if (/^\s*[[{]/.test(part)) try { return JSON.parse(part); } catch { /* not this one */ }
   throw new Error(`no JSON in the answer: ${cut(text, 300)}`);
 }
-const absent = (reply: Reply) => /"(?:code|error)": ?"(?:page_)?not_found"/.test(reply.text);
+/**
+ * Whether a program says that the page it was asked for isn't there: the request failed, and `gone` is the code of the error itself. The same word in a cause inside it, or beside it, may be about something
+ * else, and a request that is still pending has no answer yet. Whatever isn't this is no answer.
+ */
+export function isGone(failed: boolean, text: string, gone: string): boolean {
+  try { const { code, error, status } = JSON.parse(text.split(NOTICES)[0]!); return failed && status !== 'pending' && status !== 'write_pending' && (code ?? error) === gone && (error ?? code) === gone; } catch { return false; }
+}
+/** What is wrong with a part of an answer, if anything is. */
+type Wrong = (part: any) => string | undefined;
+export const TEXT: Wrong = part => typeof part === 'string' ? undefined : 'is no text', NAME: Wrong = part => TEXT(part) ?? (part ? undefined : 'is empty'), NUMBER: Wrong = part => typeof part === 'number' ? undefined : 'is no number';
+/** Null says that there is none. Left out, it says nothing. */
+const orNull = (wrong: Wrong): Wrong => part => part === null ? undefined : wrong(part);
+export const has = (fields: Record<string, Wrong>): Wrong => part => {
+  if (!part || typeof part !== 'object') return 'is no object';
+  for (const [field, wrong] of Object.entries(fields)) { const why = wrong(part[field]); if (why) return `has a "${field}" that ${why}`; } return undefined;
+};
+/** `once`: what no two rows may share. */
+export const rows = (fields: Record<string, Wrong>, once?: string): Wrong => part => {
+  if (!Array.isArray(part)) return 'is no list'; const seen = new Set<unknown>();
+  for (const row of part) { const why = has(fields)(row); if (why) return `has a row that ${why}`; if (once && seen.size === seen.add(row[once]).size) return `shows ${row[once]} twice`; } return undefined;
+};
+/** What a program answered, once all that is needed of it is there and of the right kind. Anything else is no answer: the run ends here, and the judge hears nothing of it. */
+export function checked<T>(answer: unknown, wrong: Wrong, what: string): T { const why = wrong(answer); if (why) throw new Error(`${what} ${why}: ${cut(JSON.stringify(answer) ?? '', 300)}`); return answer as T; }
+/** A page. Which one it is follows from the question. */
+interface Got { content: string; title: string; type: string; revision: string | null; deleted_at: string | null }
+const GOT = has({ content: TEXT, title: TEXT, type: TEXT, revision: orNull(NAME), deleted_at: orNull(NAME) });
+export const LINKS = rows({ link_type: NAME, to_slug: NAME });
 const field = (text: string, name: string) => text.match(new RegExp(`"${name}": ?"([^"]+)"`))?.[1];
 
 export class Gbrain implements Brain {
@@ -150,12 +190,17 @@ export class Gbrain implements Brain {
   remove(agent: Agent, slug: string, revision?: string): Promise<Reply> {
     return this.ask(agent, 'delete_page', { slug, ...(revision ? { expected_revision: revision } : {}) });
   }
-  async state(agent: Agent, slug: string): Promise<State | undefined> {
-    const reply = await agent.call('get_page', { slug, include_deleted: true }); if (!reply.ok) return absent(reply) ? { live: false } : undefined;
-    return { live: !field(reply.text, 'deleted_at'), revision: field(reply.text, 'revision') };
+  private async get(agent: Agent, slug: string, tell: Tell, more: object = {}): Promise<State> {
+    // An older gbrain says it in `error` only.
+    const { ok, text } = await agent.call('get_page', { slug, include_content: true, ...more }); if (!ok && !isGone(true, text, 'page_not_found')) return { live: false, unclear: text };
+    const { deleted_at, revision, content = '', title = '', type = '' } = ok ? checked<Got>(parsed(text), GOT, 'get_page') : {} as Partial<Got>, live = ok && !deleted_at;
+    const whole = unquoted(content), [header] = whole.match(HEADER) ?? [''], body = proper(whole); tell({ at: new Map([[slug, live ? { body, place: slug, told: { whole: `${header}${body}`, title: unquoted(title), type } } : undefined]]) });
+    return { live, revision: revision ?? undefined, ...(live ? { content } : {}) };
   }
+  /** What an agent is told of a page that isn't there has no revision. That takes a second question. */
+  async state(agent: Agent, slug: string, tell: Tell): Promise<State> { const state = await this.get(agent, slug, tell); return state.live || state.unclear !== undefined ? state : this.get(agent, slug, tell, { include_deleted: true }); }
 
-  async everything(): Promise<Pages> {
+  async everything(tell: Tell): Promise<void> {
     const folder = join(this.home, 'export'); rmSync(folder, { recursive: true, force: true });
     const ran = await this.run(['export', '--dir', folder]);
     if (ran.code !== 0) throw new Error(`export failed (${ran.code}): ${cut(ran.out, -400)}`);
@@ -166,16 +211,12 @@ export class Gbrain implements Brain {
       const title = String((Bun.YAML.parse(text.slice(4, end)) as { title?: unknown }).title ?? place).normalize('NFC');
       pages.push({ title, body: proper(text), place });
     }
-    return byTitle(pages);
-  }
-  async page(agent: Agent, slug: string): Promise<Page | undefined> {
-    const reply = await agent.call('get_page', { slug, include_content: true }); if (absent(reply)) return undefined;
-    if (!reply.ok) throw new Error(`get_page: ${cut(reply.text, 300)}`); return { body: proper(unquoted(parsed(reply.text).content)), place: slug };
+    tell({ pages: byTitle(pages), all: true });
   }
   /** Without `source_id` an older brain searches only its first source. */
   async search(agent: Agent, word: string): Promise<Hit[]> {
     const reply = await agent.call('search', { query: word, source_id: '__all__' }); if (!reply.ok) throw new Error(`search: ${cut(reply.text, 300)}`);
-    return (parsed(reply.text) as { slug: string; chunk_text: string }[]).map(hit => ({ place: hit.slug, text: hit.chunk_text }));
+    return checked<{ slug: string; chunk_text: string }[]>(parsed(reply.text), rows({ slug: NAME, chunk_text: TEXT }), 'search').map(hit => ({ place: hit.slug, text: hit.chunk_text }));
   }
   /** Exit code 10: taken, not done yet. */
   private async cli(...args: string[]): Promise<Reply> {
@@ -190,98 +231,94 @@ export class Gbrain implements Brain {
   grade(slug: string, take: Reply, text: string): Promise<Reply> {
     return this.cli('takes', 'resolve', slug, '--row', take.text.match(/take #(\d+)/)?.[1] ?? '', '--quality', VERDICT, '--evidence', text);
   }
-  private async show(agent: Agent, tool: string, args: object): Promise<any> {
-    const reply = await agent.call(tool, args); if (!reply.ok && !absent(reply)) throw new Error(`${tool}: ${cut(reply.text, 300)}`); return reply.ok ? parsed(reply.text) : undefined;
+  private async show<T>(agent: Agent, tool: string, args: object, wrong: Wrong): Promise<T> { const { ok, text } = await agent.call(tool, args); if (!ok) throw new Error(`${tool}: ${cut(text, 300)}`); return checked<T>(parsed(text), wrong, tool); }
+  /** Beside one page, or beside all of them: to ask page by page takes ten times as long. What it shows when it is asked for one page is beside that one. */
+  private async facts(agent: Agent, tell: Tell, page?: string): Promise<void> {
+    const { facts } = await this.show<{ facts: { id: number; fact: string; entity_slug: string | null }[] }>(agent, 'recall', { ...(page ? { entity: page } : {}), limit: 100 }, has({ facts: rows({ id: NUMBER, fact: TEXT, entity_slug: orNull(NAME) }) }));
+    tell({ beside: facts.map(({ id, fact, entity_slug }) => ({ kind: 'fact', page: page ?? entity_slug ?? 'no page', text: unquoted(fact), id })), of: { page, kinds: ['fact'] } });
   }
-  /** Beside one page, or beside all of them: to ask page by page takes ten times as long. */
-  private async factsAndTakes(agent: Agent, slug?: string): Promise<Shown[]> {
-    const facts = await this.show(agent, 'recall', { ...(slug ? { entity: slug } : {}), limit: 100 }), takes = await this.show(agent, 'takes_list', slug ? { page_slug: slug } : {}), shown: Shown[] = [];
-    for (const { fact, entity_slug } of facts?.facts ?? []) shown.push({ kind: 'fact', page: entity_slug, text: unquoted(fact) });
-    for (const { page_slug: page, claim, resolved_source, resolved_quality } of takes ?? []) {
-      const text = unquoted(claim); shown.push({ kind: 'take', page, text });
-      if (resolved_quality) shown.push({ kind: 'grade', page, text: unquoted(resolved_source ?? ''), as: `${resolved_quality}: ${text}` });
-    }
-    return shown;
+  private async takes(agent: Agent, tell: Tell, page?: string): Promise<void> {
+    const takes = await this.show<{ page_slug: string; claim: string; resolved_source: string | null; resolved_quality: string | null }[]>(agent, 'takes_list', page ? { page_slug: page } : {}, rows({ page_slug: NAME, claim: TEXT, resolved_source: orNull(TEXT), resolved_quality: orNull(NAME) }));
+    const beside = takes.flatMap(({ page_slug, claim, resolved_source, resolved_quality }): Shown[] => {
+      const by = { page: page ?? page_slug }, text = unquoted(claim); return [{ kind: 'take', ...by, text }, ...(resolved_quality ? [{ kind: 'grade' as const, ...by, text: unquoted(resolved_source ?? ''), as: `${resolved_quality}: ${text}` }] : [])];
+    });
+    tell({ beside, of: { page, kinds: ['take', 'grade'] } });
   }
-  private async dates(agent: Agent, page: string): Promise<Shown[]> {
-    const dates = await this.show(agent, 'get_timeline', { slug: page }) as { summary: string; date: string }[] | undefined;
-    return (dates ?? []).map(({ summary, date }) => ({ kind: 'date', page, text: unquoted(summary), as: date.slice(0, 10) }));
+  private async dates(agent: Agent, tell: Tell, page: string): Promise<void> {
+    const dates = await this.show<{ summary: string; date: string }[]>(agent, 'get_timeline', { slug: page }, rows({ summary: TEXT, date: NAME }));
+    tell({ beside: dates.map(({ summary, date }) => ({ kind: 'date', page, text: unquoted(summary), as: date.slice(0, 10) })), of: { page, kinds: ['date'] } });
   }
-  async read(agent: Agent, slug: string): Promise<Shown[]> { return [...await this.factsAndTakes(agent, slug), ...await this.dates(agent, slug)]; }
-  async forget(agent: Agent, slug: string, text: string): Promise<Reply> {
-    const { facts } = parsed((await agent.call('recall', { entity: slug, limit: 100 })).text) as { facts: { id: number; fact: string }[] };
-    return agent.call('forget', { fact_id: String(facts.find(one => one.fact.includes(text))?.id) });
+  async read(agent: Agent, slug: string, tell: Tell): Promise<void> { await this.facts(agent, tell, slug); await this.takes(agent, tell, slug); await this.dates(agent, tell, slug); }
+  forget(agent: Agent, _: string, __: string, id?: number): Promise<Reply> { return agent.call('forget', { fact_id: String(id) }); }
+  async edit(agent: Agent, slug: string, { content: before, revision }: State, change: (whole: string) => string, quoted = false): Promise<Reply> {
+    if (before === undefined) return { ok: false, text: `${slug} isn't there` };
+    const inside = unquoted(before), changed = change(inside), content = quoted ? before.replace(inside, () => changed) : changed; return this.ask(agent, 'put_page', { slug, content, expected_revision: revision });
   }
-  async edit(agent: Agent, slug: string, change: (whole: string) => string, quoted = false): Promise<Reply> {
-    const reply = await agent.call('get_page', { slug, include_content: true }); if (!reply.ok) return reply;
-    const page = parsed(reply.text) as { content?: string; revision: string };
-    if (typeof page.content !== 'string') throw new Error(`get_page gave no content: ${cut(reply.text, 300)}`);
-    const inside = unquoted(page.content), changed = change(inside), content = quoted ? page.content.replace(inside, () => changed) : changed;
-    return this.ask(agent, 'put_page', { slug, content, expected_revision: page.revision });
-  }
-  async write(agent: Agent, slug: string, whole: string): Promise<Reply> {
-    const revision = (await this.state(agent, slug))?.revision; return this.ask(agent, 'put_page', { slug, content: whole, ...(revision ? { expected_revision: revision } : {}) });
-  }
-  async change(agent: Agent, slug: string, from: string, to: string): Promise<Reply> {
-    return this.ask(agent, 'edit_page', { slug, expected_revision: (await this.state(agent, slug))?.revision ?? '', edits: [{ old_text: from, new_text: to }] });
-  }
+  write(agent: Agent, slug: string, whole: string, { revision }: State): Promise<Reply> { return this.ask(agent, 'put_page', { slug, content: whole, ...(revision ? { expected_revision: revision } : {}) }); }
+  change(agent: Agent, slug: string, from: string, to: string, { revision = '' }: State): Promise<Reply> { return this.ask(agent, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: from, new_text: to }] }); }
   link(agent: Agent, from: string, to: string, kind: string, there: boolean): Promise<Reply> { return agent.call(there ? 'add_link' : 'remove_link', { from, to, link_type: kind }); }
   tag(agent: Agent, slug: string, tag: string): Promise<Reply> { return agent.call('add_tag', { slug, tag }); }
-  async told(agent: Agent, slugs: readonly string[]): Promise<Map<string, Told>> {
-    const pages = new Map<string, Told>(), beside = Map.groupBy(await this.factsAndTakes(agent), one => one.page);
+  /** Without those that gbrain found in the text by itself: these are `mentions`. */
+  private async links(agent: Agent, tell: Tell, page: string): Promise<void> {
+    const all = await this.show<{ link_type: string; to_slug: string }[]>(agent, 'get_links', { slug: page }, LINKS); tell({ links: { page, links: all.filter(link => link.link_type !== 'mentions').map(link => `${link.link_type} ${link.to_slug}`) } });
+  }
+  async told(agent: Agent, slugs: readonly string[], tell: Tell): Promise<void> {
+    await this.facts(agent, tell); await this.takes(agent, tell);
     for (const slug of slugs) {
-      const page = await this.show(agent, 'get_page', { slug, include_content: true }) as { title: string; type: string; content: string } | undefined; if (!page) continue;
-      const whole = unquoted(page.content), [header] = whole.match(HEADER) ?? [''], links = await this.show(agent, 'get_links', { slug }) as { link_type: string; to_slug: string }[];
-      // Links that gbrain found in the text by itself are `mentions`.
-      pages.set(slug, { place: slug, whole: `${header}${proper(whole)}`, title: unquoted(page.title), type: page.type, beside: [...beside.get(slug) ?? [], ...await this.dates(agent, slug)],
-        links: links.filter(link => link.link_type !== 'mentions').map(link => `${link.link_type} ${link.to_slug}`) });
+      await this.links(agent, tell, slug); await this.dates(agent, tell, slug);
+      const { unclear } = await this.get(agent, slug, tell); if (unclear !== undefined) throw new Error(`get_page: ${cut(unclear, 300)}`);
     }
-    return pages;
   }
   discard(slug: string): Promise<Reply> { return this.cli('delete', slug, '--source', 'notes', '--force'); }
   async versions(slug: string): Promise<{ id: number; text: string }[]> {
     const { code, out } = await this.run(['history', slug, '--include-body', '--json']); if (code !== 0) throw new Error(`history (${code}): ${cut(out, -400)}`);
-    return (parsed(out) as { id: number; compiled_truth: string }[]).map(({ id, compiled_truth }) => ({ id, text: proper(compiled_truth) }));
+    return checked<{ id: number; compiled_truth: string }[]>(parsed(out), rows({ id: NUMBER, compiled_truth: TEXT }), 'history').map(({ id, compiled_truth }) => ({ id, text: proper(compiled_truth) }));
   }
-  async revert(agent: Agent, slug: string, version: string): Promise<Reply> {
-    return this.cli('revert', slug, version, '--expected-revision', (await this.state(agent, slug))?.revision ?? '');
-  }
+  revert(_: Agent, slug: string, version: string, { revision = '' }: State): Promise<Reply> { return this.cli('revert', slug, version, '--expected-revision', revision); }
 }
 
 /** In the name of every folder and database of this start of the tool, so that nobody has to guess what is whose. */
 export const RUN = crypto.randomUUID().slice(0, 12).replace('-', '');
 /** The folder of this start of the tool, with the brains, the journals and what else it needs on disk. */
 export const ROOT = join(tmpdir(), `crash-test-${RUN}`);
-/** What Postgres calls an error about a database that is there already. */
-const EXISTS = '42P04';
+/** What Postgres calls an error about a database that is there already, and those that leave open whether the statement was done: its completion is unknown, or the connection failed. */
+const EXISTS = '42P04', UNCLEAR = /^(?:40003|08)/;
 /** A database of its own on a Postgres server. `server` is a connection string to any database there. */
 export class Database {
   readonly name = `crashtest_${RUN}_${crypto.randomUUID().slice(0, 8)}_test`; readonly url: string;
-  constructor(private readonly server: string) { const url = new URL(server); url.pathname = `/${this.name}`; this.url = url.href; hide(this.url); }
-  /** Ours to drop: made by us, or perhaps made by a try whose answer got lost. */
+  /** `pause`: how long to wait before the server is asked again, in milliseconds. */
+  constructor(private readonly server: string, private readonly pause = 2_000) { const url = new URL(server); url.pathname = `/${this.name}`; this.url = url.href; hide(this.url); }
+  /** Ours to drop: the server said that it made it for us. */
   private ours = false;
+  /** What a person has to do about it, when nobody knows whether it is there. */
+  private left = '';
   async create(): Promise<void> {
-    // A server that refuses gives a code; without one, the answer got lost and the database may be there.
-    await this.sql(this.server, `CREATE DATABASE "${this.name}"`, code => { if (!code) this.ours = true; return code === EXISTS && this.ours; });
-    this.ours = true;
+    // A server that refuses gives a code that says so. Otherwise the database may be there, and nothing would prove that it is ours.
+    const again = (code = '08') => { const unclear = UNCLEAR.test(code); if (unclear) this.left = `nobody knows whether the server made the database ${this.name}. If it is there, make sure that it comes from this run, and then delete it by hand.`; return !unclear && code !== EXISTS; };
+    try { await this.sql(this.server, `CREATE DATABASE "${this.name}"`, again); this.ours = true; }
+    catch (error) { throw this.left ? new Error(`${this.left} ${(error as Error).message}`) : error; }
   }
-  /** Tried again for half a minute: a server with all its connections taken says no for a while. */
-  private async sql(where: string, text: string, done?: (code?: string) => boolean): Promise<unknown[]> {
+  /** Tried again for half a minute, where `again` allows it: a server with all its connections taken says no for a while. */
+  private async sql(where: string, text: string, again: (code?: string) => boolean = () => true): Promise<unknown[]> {
     for (let tries = 1; ; tries++) {
       const db = new Bun.SQL(where, { max: 1 });
       try { return await db.unsafe(text); }
       catch (error) {
-        const code = (error as { errno?: string }).errno; if (done?.(/^[0-9A-Z]{5}$/.test(code ?? '') ? code : undefined)) return [];
-        if (tries === 15 || code === EXISTS) throw new Error(withoutAddresses(String(error)));
+        // Asked also after the last attempt: that one may have lost its answer too.
+        const { errno = '' } = error as { errno?: string }, more = again(/^[0-9A-Z]{5}$/.test(errno) ? errno : undefined); if (!more || tries === 15) throw new Error(withoutAddresses(String(error)));
       }
-      finally { await db.close(); }
-      await Bun.sleep(2_000);
+      finally { await db.close().catch(() => {}); }   // what the server answered stands
+      await Bun.sleep(this.pause);
     }
   }
-  async drop(): Promise<void> { if (this.ours) await this.sql(this.server, `DROP DATABASE IF EXISTS "${this.name}" WITH (FORCE)`); }
+  /** It names the database when it can't clear it away: whoever clears up tells the person, also after Ctrl-C. */
+  async drop(): Promise<void> {
+    if (this.left) throw new Error(this.left); if (!this.ours) return;
+    try { await this.sql(this.server, `DROP DATABASE IF EXISTS "${this.name}" WITH (FORCE)`); } catch (error) { throw new Error(`the server didn't drop the database ${this.name}. Delete it by hand. ${(error as Error).message}`); }
+  }
   /** The live pages in it, read without gbrain. */
-  async pages(): Promise<Pages> {
-    const rows = await this.sql(this.url, 'SELECT title, slug, compiled_truth FROM pages WHERE deleted_at IS NULL') as { title: string; slug: string; compiled_truth: string }[];
-    return byTitle(rows.map(({ title, slug, compiled_truth }) => ({ title: title.normalize('NFC'), body: proper(compiled_truth), place: slug })));
+  async pages(tell: Tell): Promise<void> {
+    const all = checked<{ title: string; slug: string; compiled_truth: string }[]>(await this.sql(this.url, 'SELECT title, slug, compiled_truth FROM pages WHERE deleted_at IS NULL'), rows({ title: TEXT, slug: NAME, compiled_truth: TEXT }), 'the table of pages');
+    tell({ pages: byTitle(all.map(({ title, slug, compiled_truth }) => ({ title: title.normalize('NFC'), body: proper(compiled_truth), place: slug }))), all: true });
   }
 }

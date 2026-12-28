@@ -3,8 +3,8 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Agent, Died, killGroup, NeverSent, PATIENCE, start, type Reply } from './agent.ts';
-import { HEADER, proper, ROOT, run, type Brain, type Kill, type Ran, type Skill, type State, type Told } from './gbrain.ts';
-import type { Hit, Pages } from './judge.ts';
+import { checked, HEADER, NAME, proper, ROOT, rows, run, TEXT, type Brain, type Kill, type Ran, type Skill, type State, type Tell } from './gbrain.ts';
+import type { Hit } from './judge.ts';
 import { cut } from './text.ts';
 
 const not = (what: string) => (): never => { throw new Error(`not supported by gbrain on rust-next: ${what}`); };
@@ -48,32 +48,25 @@ export class RustNextBrain implements Brain {
   }
   save(agent: Agent, slug: string, text: string): Promise<Reply> { return this.put(agent, slug, text); }
   remove(agent: Agent, slug: string): Promise<Reply> { return this.load({ DeletePage: { source: 'default', slug, at: NOW() } }, agent); }
-  private async query(agent: Agent, args: object): Promise<Row[]> {
-    const { ok, text } = await agent.call('query', args); if (!ok) throw new Error(`query: ${cut(text, 300)}`); return JSON.parse(text.split('\n[gbrain ')[0]!) as Row[];
+  private async query(agent: Agent, args: object, once?: string): Promise<Row[]> {
+    const { ok, text } = await agent.call('query', args); if (!ok) throw new Error(`query: ${cut(text, 300)}`); return checked<Row[]>(JSON.parse(text.split('\n[gbrain ')[0]!), rows({ slug: NAME, title: TEXT, type: TEXT, chunk_text: TEXT }, once), 'query');
   }
-  /** It has no command that reads one page, but one that lists all of them with their text. */
-  private async list(agent: Agent): Promise<Row[]> {
-    const rows: Row[] = [];
-    for (;;) { const more = await this.query(agent, { types: TYPES, limit: 100, offset: rows.length }); rows.push(...more); if (more.length < 100) return rows; }
+  /** It has no command that reads one page, but one that lists up to 100 with their text, more than any case makes here. So each look at one page is a look at all. A list that is full may leave out some. */
+  private async list(agent: Agent, tell: Tell): Promise<Map<string, Row>> {
+    const all = new Map((await this.query(agent, { types: TYPES, limit: 100 }, 'slug')).map(row => [row.slug, row])); if (all.size >= 100) throw new Error('query lists 100 pages, and there may be more');
+    tell({ at: new Map([...all].map(([slug, { chunk_text: body, title, type }]) => [slug, { body, place: slug, told: { whole: body, title, type } }])), all: true }); return all;
   }
-  /** By name. A page that is listed twice isn't one. */
-  private bySlug(rows: readonly Row[]): Map<string, Row> { const all = new Map<string, Row>(); for (const row of rows) { if (all.has(row.slug)) throw new Error(`query lists ${row.slug} twice`); all.set(row.slug, row); } return all; }
-  async state(agent: Agent, slug: string): Promise<State | undefined> { return { live: (await this.list(agent)).some(row => row.slug === slug) }; }
-  async everything(): Promise<Pages> {
-    const agent = await this.agent(), rows = this.bySlug(await this.list(agent)); await agent.close();
-    return new Map([...rows].map(([slug, { chunk_text }]) => [slug, { body: chunk_text, place: slug }]));
-  }
+  async state(agent: Agent, slug: string, tell: Tell): Promise<State> { const row = (await this.list(agent, tell)).get(slug); return row ? { live: true, content: row.chunk_text, type: row.type } : { live: false }; }
+  async everything(tell: Tell): Promise<void> { const agent = await this.agent(); await this.list(agent, tell); await agent.close(); }
   async search(agent: Agent, word: string): Promise<Hit[]> { return (await this.query(agent, { query: word })).map(({ slug, chunk_text }) => ({ place: slug, text: chunk_text })); }
-  async told(agent: Agent, slugs: readonly string[]): Promise<Map<string, Told>> {
-    const rows = [...this.bySlug(await this.list(agent)).values()].filter(row => slugs.includes(row.slug)); return new Map(rows.map(({ slug, chunk_text: whole, title, type }) => [slug, { place: slug, whole, title, type, beside: [], links: [] }]));
-  }
+  async told(agent: Agent, _: readonly string[], tell: Tell): Promise<void> { await this.list(agent, tell); }
   write(agent: Agent, slug: string, whole: string): Promise<Reply> {
     const { type, title: _, ...header } = Bun.YAML.parse(whole.match(HEADER)![0].slice(4, -4)) as { type: string; title: string }; return this.put(agent, slug, proper(whole), type, header);
   }
   /** An edit is a whole new save. */
-  async change(agent: Agent, slug: string, from: string, to: string): Promise<Reply> {
-    const page = (await this.told(agent, [slug])).get(slug); return page ? this.put(agent, slug, page.whole.replace(from, () => to), page.type) : { ok: false, text: `${slug} isn't there` };
+  async change(agent: Agent, slug: string, from: string, to: string, { content, type }: State): Promise<Reply> {
+    return content === undefined ? { ok: false, text: `${slug} isn't there` } : this.put(agent, slug, content.replace(from, () => to), type);
   }
-  readonly cleanup = []; page = not('page'); keep = not('keep'); grade = not('grade'); read = not('read'); forget = not('forget'); discard = not('discard'); link = not('link'); tag = not('tag');
+  readonly cleanup = []; keep = not('keep'); grade = not('grade'); read = not('read'); forget = not('forget'); discard = not('discard'); link = not('link'); tag = not('tag');
   edit = not('edit as an agent does'); versions = not('versions'); revert = not('revert'); with = not('with'); bring = not('bring'); connect = not('connect'); sync = not('sync');
 }

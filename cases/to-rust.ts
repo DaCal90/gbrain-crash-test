@@ -5,24 +5,21 @@
 // side lists them, so they aren't checked there.
 import { join } from 'node:path';
 import { keepsake, Worker } from '../history.ts';
-import type { Brain } from '../gbrain.ts';
-import { common, type Pages } from '../judge.ts';
+import { common } from '../judge.ts';
 import { RustBrain } from '../rust.ts';
 import { cut } from '../text.ts';
-import type { Trial } from '../trial.ts';
+import type { Seen, Trial } from '../trial.ts';
 import { word } from './same.ts';
 
-/** The facts of a brain, page by page. One that is there twice is seen twice. */
-async function factsOf(brain: Brain, pages: Pages): Promise<Map<string, string>> {
-  const agent = await brain.agent(), all = new Map<string, string>();
-  for (const [slug, { place }] of pages) for (const { kind, text } of await brain.read(agent, place)) if (kind === 'fact') {
-    let name = `${slug} fact ${word(text)}`; while (all.has(name)) name += ', again'; all.set(name, text);
-  }
-  await agent.close(); return all;
+/** The facts that a look at a brain showed, page by page. One that is there twice is seen twice. */
+function factsOf({ shown }: Seen): Map<string, string> {
+  const all = new Map<string, string>();
+  for (const { kind, page, text } of shown) if (kind === 'fact') { let name = `${page} fact ${word(text)}`; while (all.has(name)) name += ', again'; all.set(name, text); }
+  return all;
 }
 /** Every page of a brain that was moved, with its title, its text, whether an agent gets it, and its facts. */
-async function contents(brain: Brain): Promise<Map<string, string>> {
-  const pages = await brain.everything(), all = await factsOf(brain, pages);
+function contents(seen: Seen): Map<string, string> {
+  const { pages } = seen, all = factsOf(seen);
   for (const [slug, { title, body, hidden }] of pages) { all.set(`${slug} page`, hidden ? 'not for an agent' : 'there'); all.set(`${slug} title`, title ?? ''); all.set(`${slug} text`, body); }
   return all;
 }
@@ -31,7 +28,7 @@ export async function toRust(trial: Trial): Promise<void> {
   const { brain, given } = trial, worker = new Worker(trial), agent = await brain.agent(), folder = join(brain.home, 'exported');
   await worker.steps(agent, 14); await keepsake(trial, agent); await agent.close();
   await trial.recover('before the move', worker);   // whatever was still open is settled now: what the old brain shows is what has to arrive
-  const before = await factsOf(brain, await brain.everything());
+  const before = factsOf(await trial.look('right before the move'));
   const exported = await brain.run(['export', '--dir', folder]); trial.say('export', exported); if (exported.code !== 0) throw new Error(`export: ${cut(exported.out, -600)}`);
   const target = (name: string) => RustBrain.at(given.next!, join(brain.home, name)), command = ['migrate', '--from-pglite', folder, '--json'];
   const well = async (what: string, name: string) => {
@@ -44,7 +41,7 @@ export async function toRust(trial: Trial): Promise<void> {
   if (same.code !== 0 && !full) trial.add(`${stopped} the same folder`, [{ check: 'goes on', slug: 'migrate', what: `neither moves nor says that it wants an empty brain: ${cut(same.out, -300)}` }], half);
   const whole = same.code === 0 ? half : (await well('migrate again into a new folder', 'again')).rust, during = `${stopped} ${same.code === 0 ? 'the same folder' : 'a new one'}`;
   await trial.look(during, { brain: whole }); await trial.search({ brain: whole });
-  const one = await contents(calm), other = await contents(whole);
+  const one = contents(await trial.look('moved to gbrain-next, read once more', { brain: calm })), other = contents(await trial.look(`${during}, read once more`, { brain: whole }));
   for (const name of new Set([...before.keys(), ...one.keys(), ...other.keys()])) {
     const old = name.includes(' fact ') ? [before.get(name)] : [], all = [...old, one.get(name), other.get(name)]; if (all.every(text => text === all[0])) continue;
     // A long text is shown from where they part.

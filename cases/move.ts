@@ -1,7 +1,6 @@
 // move: a PGLite brain moves to Postgres with `gbrain migrate`, is stopped with kill -9 on the way and goes on with `--resume`.
 import { Database } from '../gbrain.ts';
 import { keepsake, Worker } from '../history.ts';
-import { judgePages } from '../judge.ts';
 import { cut, errorLine, pick } from '../text.ts';
 import type { Trial } from '../trial.ts';
 
@@ -32,11 +31,8 @@ export async function move(trial: Trial): Promise<void> {
     const again = await brain.run(await agreed()); trial.say('move again', again); if (again.code !== 0) throw new Error(`the move no longer ends well: ${cut(again.out, -600)}`);
   }
   await trial.look(`${during} and finished`);
-  // gbrain could still be reading the old brain, so the database is asked too, without gbrain.
-  const there = async (when: string) => {
-    const wrong = judgePages(trial.seed, trial.journal.entries, await target.pages(), trial.where);
-    trial.add(when, wrong.map(one => ({ ...one, slug: `${one.slug} (in the database itself)` })));
-  };
+  // gbrain could still be reading the old brain, so the database is asked too, without gbrain. It is one brain: what either of the two showed counts for both.
+  const there = (when: string) => target.pages(trial.door(`${when}, in the database itself`));
   await there(`${during} and finished`);
   const later = await brain.agent(); worker.forgetVersions(); await worker.steps(later, 6); await later.close();
   await trial.look('some work later'); await there('some work later');

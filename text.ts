@@ -64,4 +64,4 @@ export function errorLine(text: string): string {
   const clean = withoutAddresses(text), line = clean.match(/\bError\b[^\n]*/)?.[0]; return line ? cut(line, 300) : cut(clean, -200);
 }
 /** A page may be named after its file without the accents: caf\u00e9 becomes cafe. */
-export const withoutAccents = (name: string): string => name.normalize('NFKD').replace(/\p{M}/gu, '');
+export const withoutAccents = (name: string): string => name.normalize('NFD').replace(/\p{M}/gu, '');

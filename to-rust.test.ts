@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Agent, Reply } from './agent.ts';
 import { toRust } from './cases/to-rust.ts';
-import type { Brain } from './gbrain.ts';
-import type { Pages } from './judge.ts';
+import type { Brain, Tell } from './gbrain.ts';
 import { Trial } from './trial.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'to-rust-')); afterAll(() => rmSync(root, { recursive: true, force: true })); let made = 0;
@@ -19,7 +18,7 @@ class Old {
   constructor(readonly home: string, readonly quirk = '') { mkdirSync(home, { recursive: true }); }
   agent() { return Promise.resolve({ close: () => Promise.resolve() } as Agent); }
   private answer(slug: string): Promise<Reply> { this.unsure ||= slug; return Promise.resolve({ ok: slug !== this.unsure, text: '', undecided: slug === this.unsure }); }
-  state(_: Agent, slug: string) { return Promise.resolve({ live: this.docs.has(slug) }); }
+  async state(_: Agent, slug: string, tell: Tell) { const doc = this.docs.get(slug); tell({ at: new Map([[slug, doc && { body: doc.body, place: slug }]]) }); return { live: !!doc }; }
   save(_: Agent, slug: string, body: string) { this.docs.set(slug, { body, facts: this.docs.get(slug)?.facts ?? [] }); return this.answer(slug); }
   remove(_: Agent, slug: string) { if (slug !== this.unsure) this.docs.delete(slug); return this.answer(slug); }
   private open(text: string): Promise<Reply> { this.doubt = text; return Promise.resolve({ ok: false, text: '', undecided: true }); }
@@ -28,8 +27,8 @@ class Old {
     const doc = this.docs.get(slug)!; if (this.quirk === 'not taken back') return this.open(text);
     doc.facts = doc.facts.filter(one => one !== text); return this.quirk === 'taken back' ? this.open(text) : this.answer(slug);
   }
-  read(_: Agent, slug: string) { return Promise.resolve(this.docs.get(slug)!.facts.map(text => ({ kind: 'fact', text }))); }
-  everything(): Promise<Pages> { return Promise.resolve(new Map([...this.docs].map(([place, { body }]) => [place, { body, place }]))); }
+  async read(_: Agent, page: string, tell: Tell) { tell({ beside: this.docs.get(page)!.facts.map(text => ({ kind: 'fact', page, text })), of: { page, kinds: ['fact'] } }); }
+  async everything(tell: Tell) { tell({ pages: new Map([...this.docs].map(([place, { body }]) => [place, { body, place }])), all: true }); }
   /** `export` */
   run([, , to]: string[]) { mkdirSync(to!); writeFileSync(join(to!, 'all.json'), JSON.stringify({ unsure: this.unsure, doubt: this.doubt, docs: [...this.docs] })); return Promise.resolve({ code: 0, out: '', ms: 0, killed: false }); }
 }
@@ -61,7 +60,7 @@ if (args[0] === 'serve') for await (const line of console) {
 `); chmodSync(path, 0o755); return path;
 };
 const move = async (after: string, quirk = '') => {
-  const home = join(root, `home-${++made}`), old = new Old(home, quirk), trial = new Trial(old as unknown as Brain, 'to-rust', '1', home, { checkout: '', next: next(after) }, []); await toRust(trial); trial.journal.close();
+  const home = join(root, `home-${++made}`), old = new Old(home, quirk), trial = new Trial(old as unknown as Brain, 'to-rust', '1', home, { checkout: '', next: next(after) }, []); try { await toRust(trial); } catch (error) { throw Object.assign(error as Error, { findings: trial.findings }); } finally { trial.journal.close(); }
   return { unsure: old.unsure, findings: trial.findings.map(({ check, slug, what, during }) => `${check}: ${slug} ${what} (${during})`) };
 };
 for (const how of ['does it', 'wants an empty one']) test(`a move that is stopped and then completed: gbrain-next ${how}`, async () => expect((await move(how)).findings).toEqual([]), 30_000);
@@ -71,7 +70,7 @@ test('a second move that fails for another reason is said, and the pages are sti
 test('two moves of the same export have to agree, also on a page that nobody was promised', async () => {
   const { unsure, findings } = await move('loses a page'); expect(findings.some(line => line.startsWith(`same: ${unsure} `))).toBe(true);
 }, 30_000);
-test('a page that both lose is missed too: before the move nothing is left open', async () => {
+test('a page lost in both moves is detected too: before the move nothing is left open', async () => {
   const { unsure, findings } = await move('loses it each time'); expect(findings.some(line => line.startsWith(`kept: ${unsure} lost`))).toBe(true);
 }, 30_000);
 for (const [quirk, after, line] of [['kept', 'loses that fact each time', /^same: people\/carol-example fact \w+ is ".*" in the old brain, nothing after the first move and nothing after the second/],
@@ -83,5 +82,7 @@ test('the facts of a page that no agent gets are compared too', async () => {
   const hidden = /^kept: people\/carol-example isn't given to an agent any more/, fine = (await move('hides a page')).findings; expect(fine.length).toBe(2); for (const line of fine) expect(line).toMatch(hidden);
   const { findings } = await move('hides a page and loses its facts'); expect(findings.some(line => hidden.test(line))).toBe(true); expect(findings.some(line => /^same: people\/carol-example fact \w+ is ".*" in the old brain, ".*" after the first move and nothing after the second/.test(line))).toBe(true);
 }, 30_000);
-test('a page that is listed twice after a move is not taken for one', async () => { await expect(move('lists a page twice')).rejects.toThrow(/twice/); }, 30_000);
+test('a page that is listed twice after a move is not taken for one', async () => {
+  const error = await move('lists a page twice').catch(error => error); expect(error.message).toMatch(/twice/); expect(error.findings).toEqual([]);
+}, 30_000);
 test('and on the facts', async () => expect((await move('repeats a fact')).findings.some(line => /^same: \S+ fact /.test(line))).toBe(true), 30_000);

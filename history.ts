@@ -3,7 +3,7 @@ import type { Agent } from './agent.ts';
 import type { State } from './gbrain.ts';
 import type { Entry } from './journal.ts';
 import { between, body, pick } from './text.ts';
-import type { Trial } from './trial.ts';
+import { BEFORE, NotTested, type Trial } from './trial.ts';
 
 export const NAMES = [
   'notes/harbor', 'people/alice-example', 'people/bob-example', 'projects/north-shed', 'notes/caf\u00e9', 'notes/\u6e2f\u306e\u8a08\u753b',
@@ -19,10 +19,14 @@ export class Worker {
   last = '';
   constructor(readonly trial: Trial, slugs: readonly string[] = NAMES, readonly client = 0, readonly random = trial.random) { this.slugs = [...slugs]; }
 
-  /** One request. Throws Died when the program ends before it answers; undefined when it couldn't even read the page. */
-  async step(agent: Agent): Promise<Entry | undefined> {
-    const slug = pick(this.random, this.slugs), state = this.known.get(slug) ?? await this.trial.brain.state(agent, slug); if (!state) return undefined;
-    this.known.set(slug, state); return state.live && this.random() < 0.2 ? this.remove(agent, slug) : this.save(agent, slug);
+  /**
+   * One request, and what became of it, unless `inHaste`: nobody reads the page again then. Throws Died when the program ends before it answers;
+   * undefined when it couldn't even read the page.
+   */
+  async step(agent: Agent, inHaste = false): Promise<Entry | undefined> {
+    const slug = pick(this.random, this.slugs), state = this.known.get(slug) ?? await this.trial.glance(agent, slug, BEFORE); if (state.unclear !== undefined) return undefined;
+    this.known.set(slug, state); const entry = await (state.live && this.random() < 0.2 ? this.remove(agent, slug) : this.save(agent, slug));
+    if (entry.answer === 'ok' && !inHaste) await this.trial.glance(agent, slug, `read again right after ${entry.rev === null ? 'it was deleted' : `revision ${entry.rev} was saved`}`); return entry;
   }
   async save(agent: Agent, slug: string): Promise<Entry> {
     const { random, trial: { brain, journal, seed } } = this, { live = false, revision } = this.known.get(slug) ?? {}; this.known.delete(slug);
@@ -43,9 +47,19 @@ export class Worker {
   forgetVersions(): void { this.known.clear(); }
 }
 
-/** A page that nobody touches afterwards, with one of everything beside it and a fact that was taken back. */
+const QUIET = 'people/carol-example';
+/**
+ * A page that nobody edits or deletes afterwards, so everything that is kept beside it has to stay. Undefined when its save wasn't acknowledged:
+ * then nothing can be asked for beside it, because gbrain may make a page of its own there.
+ */
+export async function quietPage(trial: Trial, agent: Agent): Promise<string | undefined> {
+  const { answer } = await new Worker(trial).save(agent, QUIET); return answer === 'ok' ? QUIET : undefined;
+}
+/** Such a page, with one of everything beside it and a fact that was taken back. When that can't be, the case ends here, and what gbrain did until now is read first: a refusal may have done something. */
 export async function keepsake(trial: Trial, agent: Agent): Promise<void> {
-  const page = 'people/carol-example'; await new Worker(trial).save(agent, page);
-  for (const kind of (['fact', 'fact', 'grade', 'date'] as const).filter(kind => trial.brain.can.includes(kind))) await trial.keep(kind, page, agent);
-  await trial.forget(agent, page);
+  try {
+    const page = await quietPage(trial, agent); if (!page) throw new NotTested(`gbrain never said that it had saved ${QUIET}, and the rest is kept beside that page`);
+    for (const kind of (['fact', 'fact', 'grade', 'date'] as const).filter(kind => trial.brain.can.includes(kind))) await trial.keep(kind, page, agent);
+    await trial.forget(agent, page);
+  } catch (error) { if (error instanceof NotTested) await trial.lookWith(agent, 'at the end, which came early'); throw error; }
 }
