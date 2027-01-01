@@ -28,13 +28,15 @@ Code 2 is a wrong command line. Code 130 means that somebody stopped it.
 - Rust from `rustup`, which fetches the version that GBrain asks for. On a Mac also Apple's command line tools
 - 2 GB free in the temporary folder. No keys, and no model is called
 
-It was tested with Bun 1.4.4 and Rust 1.99.0, on macOS 27.0 and on Linux, both on arm64. Older versions weren't tried.
+It was tested with Bun 1.4.4, on macOS 26 and 27 (Apple chips) and on Linux (arm64 and x86-64). Older versions weren't tried.
 
 It deletes what it makes outside its result folder. Two things can stay that others make: Bun's cache in `~/.bun`, and small folders `gbi-…` that GBrain makes in `/tmp`, or `/private/tmp` on a Mac.
 
 ## How long it takes
 
-4 minutes 15 seconds on a Mac: Apple M4 Pro with 12 cores, macOS 27.0, on 1 January 2027, with the version just before this one. 74 seconds of it went into building the Rust engine, with the crates already there.
+4 minutes 15 seconds on a Mac: Apple M4 Pro with 12 cores, macOS 27.0, on 1 January 2027, with a version from the same day. 74 seconds of it went into building the Rust engine, with the crates already there.
+
+On GitHub's own machines, where every change of this tool is tried: 20 minutes on a Mac with 3 cores, 10 minutes on Linux with 4.
 
 25 to 40 minutes in four runs on busy Linux machines with two or three processors, 6 to 9 of them for the engine.
 

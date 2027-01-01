@@ -44,6 +44,22 @@ export interface TakenIn { stages: Stage[]; answers: Record<string, Record<strin
  */
 export function takeIn(name: string, file: string, text: string, subject: Subject, here: readonly string[]): TakenIn {
   const all = handedIn(name, text, subject); let whole: { answers?: Record<string, unknown>; not_checked?: unknown } | null = null; try { whole = JSON.parse(text); } catch { /* handedIn has said so */ }
+  // A release outcome saved before the CLI wrote the verdict as a stage has only setup stages.
+  // Preserve its answer only after handedIn accepted the subject and format.
+  const prior = whole as { ran?: { kind?: string; stopped?: boolean }; exit?: number; verdict?: string;
+    release?: { exit?: number; first?: string; losses?: { id: string; what: string; examples: string[] }[]; not_known?: string[] } } | null;
+  const title = name + ': the release check';
+  if (prior?.ran?.kind === 'release check' && all.every(s => s.stage.startsWith(name + ': ')) && !all.some(s => s.stage === title)) {
+    const result = prior.release, losses = result?.losses;
+    const described = Array.isArray(losses) && losses.every(x => typeof x?.id === 'string' && typeof x.what === 'string' && Array.isArray(x.examples));
+    const failed = described && losses.length > 0;
+    const clean = described && !failed && result?.exit === 0 && prior.exit === 0 && prior.verdict === 'verified'
+      && prior.ran.stopped === false && Array.isArray(result.not_known) && !result.not_known.length;
+    const status = failed ? 'failed' : clean ? 'verified' : result?.exit === 4 && prior.exit === 4 && prior.verdict === 'unsupported' ? 'unsupported' : 'blocked';
+    const why = typeof result?.first === 'string' && result.first ? result.first : 'missing release verdict';
+    all.push({ stage: title, status, ...(clean ? {} : { why }),
+      ...(failed ? { findings: losses.map(x => ({ kind: x.id, name: String(x.examples[0] ?? x.id), what: x.what })) } : {}) });
+  }
   const of = (database: string) => `${name}: ${database}: `, own = BOTH.filter(one => !here.includes(one) && isAnswers(whole?.answers?.[one]) && all.some(({ stage }) => stage.startsWith(of(one)))), checks = all.find(({ stage }) => stage === `${name}: ${SETUP[0]}`)?.evidence?.list_sha256;
   return {
     stages: all.map(one => own.some(database => one.stage.startsWith(of(database))) ? { ...one, stage: one.stage.slice(name.length + 2), evidence: { ...one.evidence, measured_in: file } } : { ...one, evidence: { ...one.evidence, rehearsal: 'another one, of the same revision and engine program', handed_in: file } }),

@@ -17,6 +17,11 @@ export const tookTooLong = (minutes: number): string => `${LATE} ${minutes} minu
 /** The worst for an owner first. `see`: what shows it in any new brain, typed by hand. */
 const KINDS: readonly { id: string; what: string; see: string[] }[] = [
   { id: 'save lost during engine back', what: 'A save that gbrain confirmed while `gbrain engine back` ran is gone', see: ['gbrain engine move --to ~/rust-brain', 'gbrain engine back &   # and while it runs, again and again, with another name each time:', 'gbrain put notes/one --force --json < note.md   # confirmed', 'gbrain get notes/one   # afterwards: page_not_found'] },
+  { id: 'save lost on retry', what: 'After the way back gbrain confirmed a retry of a refused save, but the page is missing', see: ['send the refused save again after the return, then read the page that gbrain confirmed'] },
+  { id: 'save text changed', what: 'A save that gbrain confirmed has different text after the way back', see: ['compare the page after the return with the text of the confirmed save, including any retry'] },
+  { id: 'refused save present', what: 'A save that gbrain refused is already there before the retry', see: ['read the page after the return, before sending the refused save again'] },
+  { id: 'save refused again', what: 'A save that gbrain refused during the way back was refused again after it ended', see: ['send the refused save again after the return and check the answer'] },
+  { id: 'save check failed', what: 'The check of saves during the way back failed', see: ['compare the save, its answer and the page read back after the return in saves-during-back.json'] },
   { id: 'save lost after a kill', what: 'A save that gbrain confirmed is gone after `gbrain engine move` or `engine back` was killed and run again', see: ['kill -9 the command in the middle while somebody saves, run the same command again, and ask for each page that was confirmed'] },
   { id: 'old call undoes newer work', what: 'An agent sends a call again, with the same request_id, because it never got the answer. After the move or the way back gbrain carries it out a second time, over what was changed since', see: ['over MCP: put_page notes/harbour "opens at six", with a request_id', 'put_page notes/harbour "opens at seven"', 'gbrain engine move --to ~/rust-brain   # the same after `gbrain engine back`', 'the first put_page once more, word for word, with its request_id', 'gbrain get notes/harbour   # "opens at six" again'] },
   { id: 'page lost or changed', what: 'A page is missing or has another text after the way back', see: ['gbrain get PAGE   # in the brain that came back, against the text that was saved last'] },
@@ -123,7 +128,20 @@ export function answerOf(parts: Parts, before: Before | undefined): Answer {
     for (const { name, what } of (evidence?.also_without_a_move ?? []) as { name: string; what: string }[]) also.push(`${name}: ${what}`);
   }
   for (const { stage, status, why, findings = [], evidence } of parts.saves ?? []) {
-    if (status === 'failed') { const n = evidence as Record<string, number> | undefined; add('save lost during engine back', stage.startsWith('a refused') ? 'a refused save, sent once more' : 'saves by two people and an agent', n?.acknowledged ? `${n.acknowledged_and_missing} of ${n.acknowledged} confirmed saves are gone, in ${n.returns_with_one} of ${n.returns} returns: ${findings.slice(0, 4).map(({ name }) => name).join(', ')}` : `${why}`, 'saves-during-back.json'); }
+    if (status === 'failed') {
+      const n = evidence as Record<string, number> | undefined, retry = stage.startsWith('a refused'), file = 'saves-during-back.json';
+      const scenario = retry ? 'a refused save, sent once more' : 'saves by two people and an agent';
+      const ids: Record<string, string> = { changed: 'save text changed', refused_but_there: 'refused save present', refused_again: 'save refused again', lost_write: retry ? 'save lost on retry' : 'save lost during engine back' };
+      const missing = findings.filter(one => one.kind === 'lost_write');
+      if (!retry && missing.length && n?.acknowledged) add('save lost during engine back', scenario, `${n.acknowledged_and_missing} of ${n.acknowledged} confirmed saves are gone, in ${n.returns_with_one} of ${n.returns} returns: ${missing.slice(0, 4).map(({ name }) => name).join(', ')}`, file);
+      for (const { kind, name, what } of findings) {
+        if (kind === 'lost_write' && !retry && n?.acknowledged) continue;
+        add(ids[kind] ?? 'save check failed', scenario, `${name}: ${what}`, file);
+      }
+      if (!findings.length) add('save check failed', scenario, why ?? stage, file);
+      if (n?.inconclusive) not_known.push(`saves during engine back: inconclusive retries: ${n.inconclusive}`);
+      if (n?.acknowledged_and_unclear) not_known.push(`saves during engine back: confirmed saves that could not be read back: ${n.acknowledged_and_unclear}`);
+    }
     else if (status !== 'verified') not_known.push(`saves during engine back: ${why}`);
   }
   const required = ['rehearsal_ended', 'every_save_accounted_for', 'move_finished', 'return_finished', 'acknowledged_after_move', 'acknowledged_after_return', 'acknowledged_saves_survive', 'no_late_saves', 'nothing_unobservable'];
@@ -158,6 +176,9 @@ export function told(answer: Answer, about: { version: string; revision: string;
   lines.push(...list('Nobody knows:', answer.not_known), ...list('Limits that GBrain\'s own guide names, and so no fault:', answer.limits), ...list('The same in a brain that never moved, and so no fault of the move:', answer.also_without_a_move), ...list('Different in the rows, and nothing that an owner would miss. `--full` says more:', answer.for_full.length ? [answer.for_full.join(', ')] : []));
   return [...lines, '', `Tested: gbrain ${about.version}, commit ${about.revision.slice(0, 12)}, PGLite, made-up pages, ${Math.floor(about.seconds / 60)} min ${about.seconds % 60} s. Everything in ${about.folder}`, ...(Object.keys(about.spent ?? {}).length ? [`Time: ${Object.entries(about.spent!).map(([name, n]) => `${name} ${n} s`).join(', ')}. Parts that run at the same time overlap`] : []), 'Not looked at here: Postgres, and what gbrain answers while the brain is on the Rust engine. `--full` does both. Never looked at: embeddings, search, several members or sources, your own Git folder, a full disk'].join('\n');
 }
+
+/** The answer as a stage, in the words of kit/INTERFACE.md. Whoever reads only the stages, as --evidence does, has to find there what was lost: a run is never better than the worst of them. */
+export const stageOf = ({ first, losses }: Answer, status: Stage['status']): Stage => ({ stage: 'the release check', status, ...(status === 'verified' ? {} : { why: first }), ...(losses.length ? { findings: losses.map(({ id, what, examples }) => ({ kind: id, name: examples[0] ?? id, what })) } : {}) });
 
 /** What a container gives, or the machine. */
 export function roomFor(parts: number): number {

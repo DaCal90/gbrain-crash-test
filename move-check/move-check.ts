@@ -13,7 +13,7 @@ import { besideLine, besideOf, counted, differing, filesIn, grownTo, linesOf, ot
 import { leftOut, limited, limitedSoFar, newLine, outcomeOf, SETUP, testedOf, type Answer } from './outcome.ts';
 import { replay } from './replay.ts';
 import { compare, comparedLines, serverOf, takeIn, type TakenIn } from './postgres.ts';
-import { answerOf, keptAs, lastRelease, makeRoom, PARTS as PART, partsIn, roomFor, steps, told as toldOf, tookTooLong } from './release.ts';
+import { answerOf, keptAs, lastRelease, makeRoom, PARTS as PART, partsIn, roomFor, stageOf, steps, told as toldOf, tookTooLong } from './release.ts';
 import { build, commitOf, dropOwn, endBelow, kitIsWhole, listOf, packages, rootOf, run, shaOf, Stop, stopAll, stopped, unpack, type Engine } from './setup.ts';
 
 const HERE = import.meta.dir, KIT = join(HERE, 'kit');
@@ -172,7 +172,7 @@ function releaseResult(stopped: boolean) {
   }
   const open = stages.filter(({ status }) => status === 'blocked'), said = at && source && built ? partsIn(at, subject, source.tree, { ...parts }) : { broken: {}, namedLimit: false }, before = lastRelease(join(HERE, 'releases'), subject.revision), answer = answerOf({ ...said, broken: { ...Object.fromEntries(open.map(({ stage, why, evidence }) => [stage, `${why}${evidence?.do ? `. ${evidence.do}` : ''}`])), ...said.broken }, diskFull: full_.length > 0 }, before), seconds = Math.round((performance.now() - began) / 1_000);
   const verdict = answer.exit === 1 ? 'failed' : answer.exit === 4 ? 'unsupported' : answer.exit === 3 || stopped ? 'blocked' : 'verified', ran = { kind: 'release check', stopped, ended: new Date().toISOString(), tool_sha256: toolOf(HERE), bun: Bun.version, disk_full: full_, part_seconds: spent, files: at ? filesIn(at) : [] };
-  return { result: { schema: SCHEMA, subject, verdict, exit: EXIT[verdict], release: answer, ran, stages: [...stages, ...(stopped ? [ENDS] : [])], seconds }, answer, before, version, seconds, exit: EXIT[verdict] };
+  return { result: { schema: SCHEMA, subject, verdict, exit: EXIT[verdict], release: answer, ran, stages: [...stages, stageOf(answer, verdict), ...(stopped ? [ENDS] : [])], seconds }, answer, before, version, seconds, exit: EXIT[verdict] };
 }
 /** The report of the release check goes to standard output, and its first line is the answer. */
 function tellRelease(stopped: boolean): void {
