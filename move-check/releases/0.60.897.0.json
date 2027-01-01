@@ -1,6 +1,6 @@
 {
  "version": "0.60.897.0",
- "revision": "dc7615de91cae8f7558ed360c1966998a7074c4d",
+ "revision": "5c1339ad85463bfd49bf88d1cfd95e2a804fac00",
  "losses": {
   "save lost during engine back": [
    "saves by two people and an agent"
@@ -17,6 +17,9 @@
    "after the return: page made again",
    "after the return: page with a newer text"
   ],
+  "private without its owner": [
+   "a page made from one with an older label"
+  ],
   "fact lost or wrong": [
    "named by mistake, for a fact about something else",
    "struck out by hand once and saved again"
@@ -29,9 +32,6 @@
   ],
   "link is back": [
    "in the rows, links.rows"
-  ],
-  "private without its owner": [
-   "a page made from one with an older label"
   ]
  }
 }
