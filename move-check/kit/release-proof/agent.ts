@@ -133,3 +133,19 @@ export async function everyPage<T extends Listed>(ask: (args: object) => Promise
     if (all.size === before || !last?.updated_at_iso) throw new Error(`list_pages doesn't go on after ${all.size} pages`); after = { updated_after: last.updated_at_iso, updated_after_slug: last.slug };
   }
 }
+
+/** The arguments with which gbrain says that the rest of an answer comes, in the line below it: `Next part: recall {"entity":"…","cursor":"rows:55.0"}`. */
+const next = (text: string): object | undefined => { const [, found] = text.match(/Next part: recall (\{.*\})\s*$/m) ?? []; return found === undefined ? undefined : JSON.parse(found) as object; };
+/**
+ * Every fact that recall tells of a page. An answer holds 44,000 characters at most, about 60 short facts, and says with `truncated` that there are more and how to ask for them.
+ * An answer that isn't whole and doesn't get on shows nothing, so it ends with an error and not with the facts it has: a fact that wasn't told isn't lost.
+ */
+export async function everyFact<T extends { id: number | string }>(ask: (args: object) => Promise<string>, entity: string): Promise<T[]> {
+  const all = new Map<string, T>(), stuck = (why: string) => { throw new Error(`recall of ${entity} ${why} after ${all.size} facts`); };
+  for (let args: object = { entity, limit: 100 }, of: number | undefined; ;) {
+    const text = await ask(args), { facts, truncated, total_available } = JSON.parse(text.split(/\n(?=\[gbrain |warning: )/)[0]!) as { facts: T[]; truncated?: boolean; total_available?: { facts?: number } }, before = all.size; of ??= total_available?.facts;
+    for (const one of facts) all.set(String(one.id), one); const more = next(text);
+    if (!truncated && !more) { if (of !== undefined && all.size < of) stuck(`says that there are ${of} and ends`); if (facts.length >= 100) stuck('gives 100 at once, so there may be more'); return [...all.values()]; }
+    if (!more || all.size === before) stuck('doesn\'t go on'); args = more!;
+  }
+}

@@ -10,7 +10,7 @@ import { run } from './setup.ts';
 
 interface Subject { revision: string; engine_sha256: string }
 interface Recording { file: string; how: 'again' | 'saves' | 'return'; subject?: Subject; missing?: boolean }
-const below = (at: string): string[] => lstatSync(at).isDirectory() ? readdirSync(at).sort().flatMap(name => name === 'node_modules' || name === 'tree' || lstatSync(join(at, name)).isSymbolicLink() ? [] : below(join(at, name))) : at.endsWith('.json') ? [at] : [];
+const below = (at: string): string[] => lstatSync(at).isDirectory() ? readdirSync(at).sort().flatMap(name => name === 'node_modules' || name === 'tree' || name.endsWith('.json.checks') || lstatSync(join(at, name)).isSymbolicLink() ? [] : below(join(at, name))) : at.endsWith('.json') ? [at] : [];
 const read = (file: string): any => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; } };
 /** The recordings, by what is in them and not by their names. `saves-during-back.json` doesn't say itself which commit it is of. The result beside it does. */
 function recordingOf(file: string): Recording | undefined {

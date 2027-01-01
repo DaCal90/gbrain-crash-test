@@ -152,7 +152,9 @@ def check_all(ev, o):
     say('move_finished', 'pass' if after_stop else 'fail' if stopped and len(moves) > len(stopped) else 'missing', 'the move ends with exit 0' + (' after the stop' if stopped else ''), [{'command': c['id'], 'exit': c['exit'], 'signal': c['signal']} for c in moves], 'It did.' if after_stop else "It didn't.")
     halted, returned = ways(backs, BACK, 'return'); opened = {c['id'] for c in returned if moved and c['end'] < moved[-1]['start']}
     returned = [c for c in returned if c['id'] not in opened]
-    say('return_finished', 'pass' if returned else 'fail' if [c for c in backs if c['id'] not in opened and c['exit'] not in (0, None)] else 'missing', '`gbrain engine back` ends with exit 0 after the move', [{'command': c['id'], 'exit': c['exit'], 'signal': c['signal']} for c in backs], 'It did.' if returned else 'No return that ended is in the evidence.')
+    # A kill can come before the move has closed the brain, or after the last step of the way back. Then there is nothing to bring back, and gbrain says that with exit 1. That is no command which never ends: this try says nothing.
+    nothing = {c['id'] for c in backs if c['exit'] not in (0, None) and "wasn't moved, and it takes saves" in ' '.join(str(l) for _, l in c['lines'][-4:])}
+    say('return_finished', 'pass' if returned else 'fail' if [c for c in backs if c['id'] not in opened | nothing and c['exit'] not in (0, None)] else 'missing', '`gbrain engine back` ends with exit 0 after the move', [{'command': c['id'], 'exit': c['exit'], 'signal': c['signal']} for c in backs], 'It did.' if returned else 'No return that ended is in the evidence.')
 
     outcomes = follow(ev); kinds = Counter(kind for kind, _ in outcomes.values()); ids = lambda *names: [i for i, (kind, _) in outcomes.items() if kind in names]
     answers = Counter(w['answer'] for w in writes); left = [w['id'] for w in writes if w['id'] not in outcomes]

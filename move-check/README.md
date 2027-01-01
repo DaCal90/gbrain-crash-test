@@ -3,9 +3,9 @@
 Run it before each release. If it can't prove something, it says so. It never calls that a pass.
 
     git clone https://github.com/DaCal90/gbrain-crash-test ~/gbrain-crash-test
-    cd ~/gbrain && bun ~/gbrain-crash-test/move-check/move-check.ts
+    cd ~/gbrain && git -C ~/gbrain-crash-test pull -q --ff-only; bun ~/gbrain-crash-test/move-check/move-check.ts
 
-`~/gbrain` is your GBrain checkout, after `bun install`.
+`~/gbrain` is your GBrain checkout, after `bun install`. The second line is all that you need from then on: it fetches the newest version of this check first, and goes on without a network.
 
 ## What it tells you
 
@@ -20,38 +20,47 @@ The first line is the answer:
 | `NOT PROVEN` or `NOT FINISHED` | 3 | Something couldn't be run or judged, or took too long. |
 | `NOT POSSIBLE HERE` | 4 | This commit can't make the move. |
 
-Code 2 is a wrong command line. Code 130 means that somebody stopped it.
+Code 1 with `NEW …: nothing` in the second line means that each kind of fault, and each case it shows in, was known before this release, though not how often.
+
+Code 2 is a wrong command line. Code 130 means that somebody stopped it. A loss that was found by then stays in the answer.
 
 ## What it needs
 
 - Bun, Git, Bash, and Python 3.11 or newer as `python3`
 - Rust from `rustup`, which fetches the version that GBrain asks for. On a Mac also Apple's command line tools
 - 2 GB free in the temporary folder. No keys, and no model is called
+- 6 GB of memory. The most that a whole run took was 5.1 GB, with Rust and the temporary folder kept in memory. In a lab with 5.4 GB, two of the five parts never started. Then the answer is never `NOTHING LOST`
 
-It was tested with Bun 1.4.4, on macOS 26 and 27 (Apple chips) and on Linux (arm64 and x86-64). Older versions weren't tried.
+This version was tested with Bun 1.4.4 on Linux (arm64). Earlier ones also ran on macOS 26 and 27 (Apple chips) and on Linux x86-64. An older Bun wasn't tried.
 
-It deletes what it makes outside its result folder. Two things can stay that others make: Bun's cache in `~/.bun`, and small folders `gbi-…` that GBrain makes in `/tmp`, or `/private/tmp` on a Mac.
+It deletes what it makes outside its result folder. Two things can stay there that it doesn't make: Bun's cache in `~/.bun`, and small socket folders that GBrain itself leaves, `/tmp/gbi-…` or `/private/tmp/gbi-…` on a Mac.
 
 ## How long it takes
 
-4 minutes 15 seconds on a Mac: Apple M4 Pro with 12 cores, macOS 27.0, on 1 January 2027, with a version from the same day. 74 seconds of it went into building the Rust engine, with the crates already there.
+22 minutes with this version, on 1 January 2027, on Linux (arm64) with three processors of a very busy machine. Building the Rust engine took 3 of them, with the crates already there.
 
-On GitHub's own machines, where every change of this tool is tried: 20 minutes on a Mac with 3 cores, 10 minutes on Linux with 4.
-
-25 to 40 minutes in four runs on busy Linux machines with two or three processors, 6 to 9 of them for the engine.
+Earlier versions of that day took 16 minutes on that same kind of machine, and 4 minutes 15 seconds on a Mac (Apple M4 Pro, 12 cores, macOS 27.0). On GitHub's own machines they took 20 minutes on a Mac with 3 cores and 10 on Linux with 4. On busy Linux machines some runs took up to 40 minutes.
 
 The engine is built once for each commit. A part that isn't done after 45 minutes is ended. `--minutes 90` gives each part more time.
 
 ## In a release script
 
-With `set -e` the second line above is enough. Every code but 0 stops the script, and the report is on standard output.
+With `set -e` the second line has to be this one, or a missing network stops the script before anything was checked:
 
-The second line of the report says what is `NEW` since an earlier release. The result of 0.60.897.0 comes with it. To keep a later one, copy `release.json` from the folder that the last lines name to `releases/VERSION.json` beside `move-check.ts`.
+    cd ~/gbrain && { git -C ~/gbrain-crash-test pull -q --ff-only || true; } && bun ~/gbrain-crash-test/move-check/move-check.ts
+
+Every code but 0 stops the script, and the report is on standard output.
+
+The second line of the report says what is `NEW` since an earlier release. A confirmed save that is gone always stands there, and as `STILL LOSES SAVES` when that release lost it too. The results of 0.60.897.0 and 0.60.898.0 come with it. To keep a later one, copy `release.json` from the folder that the last lines name to `releases/VERSION.json` beside `move-check.ts`.
+
+If you have kept one of 0.60.898.0 yourself, `git pull` stops at that file and changes nothing, and the check goes on with the version that you have. Move yours to another folder, pull, and copy it back over ours if you want to compare with your own.
+
+`--full` has a `New` line of its own. It compares whole questions, so it doesn't name a new link or fact beside one that was known.
 
 ## What it doesn't check
 
 Only with `--full`: a brain on Postgres, which needs a test server, and what GBrain answers while the brain is on the Rust engine.
 
-Never: embeddings, search results, several members or sources, Google sources, notes in your own Git repository, a full disk during the move.
+Never: embeddings, search results, the order of facts, several members or sources, Google sources, notes in your own Git repository, a full disk during the move.
 
 Everything else is in [MORE.md](MORE.md). MIT, see `LICENSE.txt`.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What told.py wrote down, judged. It runs no gbrain, so a recording can be judged again, and self_test.py plants faults in one: python3 -I judge.py RECORDING...
 One stage each for dates, tags and replaced facts. failed: wrong in the brain that moved and right in the one that stayed. blocked: a side stopped, nothing was looked at, or it is wrong without a move too."""
-import json, sys
+import json, re, sys
 from datetime import datetime
 STAGES = {'dates': 'time limits and start dates', 'tags': 'tags', 'replaced': 'replaced facts'}
 when = lambda t: datetime.fromisoformat(t.replace('Z', '+00:00')).timestamp()
@@ -33,7 +33,28 @@ def looked(side):
         # By number, not by name: with other pages it's still the same answer to the same question.
         for i, (p, is_) in enumerate(look['get'].items(), 1): out['tags', f'get, tagged page {i}', look['phase']] = None if is_ == look['want'][p] else f"{p}: its tags are {is_}, and {look['want'][p]} was said"
     return out
-def stages_of(said):
+# The machine ended it (signal 9), and not gbrain. That says nothing about gbrain.
+ENDED = ('ended with -9', 'killed from outside')
+def reasons(first, looked):
+    """Why the first two brains stopped, as far as a second try that is right doesn't make it undone. Also of the one that hadn't been the reason for the second try. `looked`: somebody had looked at the brain that moved after the way back."""
+    why = {n: first['stopped_by'].get(n) or s['stopped_by'] for n, s in first['sides'].items() if s['stopped_by']}; out = [f"one of them stopped, and the next try got to its end. Nobody knows which of the two is the rule: {' '.join(w.split())[-300:]}" for w in why.values() if not any(e in w for e in ENDED)][:1]
+    # While a brain is made nothing is saved in it yet. Later gbrain has confirmed something by then.
+    if not looked and any(e in why.get('trip', '') for e in ENDED) and not re.search(r'\binit\b[^:]*(?:ended with -9|killed from outside)', why['trip']): out.append(f"the machine ended the brain that moved (signal 9), and nobody looked any more at what gbrain had confirmed in it: {' '.join(why['trip'].split())[:200]}")
+    return out
+def with_first_try(stages, said):
+    """Where the two brains were made again because one had stopped: what the first two had shown by then counts too, and a command of gbrain that failed there isn't undone by one that worked later."""
+    first = said.get('first_try')
+    if not first: return stages
+    trip, stay = (looked(first['sides'][n]) for n in ('trip', 'stay')); open_ = reasons(first, any(p == 'after the way back' for *_, p in trip)); alone = [f'{k[1]}, {k[2]}: {v}' for k, v in trip.items() if v and (k not in stay or stay[k] and stay[k] != v) and k[2] != 'before the move']   # the same in both is no fault of the move
+    if alone: open_.append(f"{len(alone)} {'answer was' if len(alone) == 1 else 'answers were'} not as said in a first try, and the brain that stayed had no right one beside it: {'; '.join(alone)[:400]}")
+    shown = {s['stage']: s['findings'] for s in stages_of_one({**said, 'first_try': None, 'sides': first['sides']})}
+    for s in stages:
+        more = [f for f in shown.get(s['stage'], []) if f['name'] not in {x['name'] for x in s['findings']}]
+        if more: s |= {'status': 'failed', 'why': f"{s['why']}. {len(more)} {'was' if len(more) == 1 else 'were'} wrong in a first try, which was stopped", 'findings': s['findings']+more}
+    if open_: stages.append({'stage': 'both brains got to their end at the first try', 'status': 'blocked', 'why': '. '.join(open_), 'findings': [], 'evidence': {'stopped_by': first['stopped_by']}})
+    return stages
+def stages_of(said): return with_first_try(stages_of_one(said), said)
+def stages_of_one(said):
     stay, trip = (looked(said['sides'][n]) for n in ('stay', 'trip')); stopped = {n: s['stopped_by'] for n, s in said['sides'].items() if s['stopped_by']}; held = (said['sides']['trip'].get('back') or {}).get('held') or []; out = []
     for theme, name in STAGES.items():
         its = {k: v for k, v in trip.items() if k[0] == theme}; known = {k: stay[k] for k in its if k in stay}; moved = {k: v for k, v in its.items() if v and k in known and not known[k]}; both = {k: v for k, v in its.items() if v and known.get(k)}; alone = [k for k in its if k not in stay]

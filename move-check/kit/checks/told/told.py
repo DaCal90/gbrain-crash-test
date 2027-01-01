@@ -109,9 +109,10 @@ if __name__ == '__main__':
     # `init --pglite` takes 1.3 GB for a moment, everything after it less than 0.5. So both brains are made first, one after the other: at the same time, one was killed where a machine has 5.
     both = [Side(n).start() for n in ('stay', 'trip')]
     with ThreadPoolExecutor(2) as two: sides = dict(zip(('stay', 'trip'), two.map(Side.go, both)))
-    # Where one was killed all the same, or stopped before it was asked anything, both go once more, one after the other. What stopped them stays in the recording.
+    # Where one was killed all the same, or stopped before it was asked anything, both go once more, one after the other. The first try stays in the recording whole, and is judged too.
     first_try = {n: s['stopped_by'] for n, s in sides.items() if s['killed'] or (s['stopped_by'] and not s['looks'])}
+    before = sides
     if first_try: sides = {n: Side(n).start().go() for n in ('stay', 'trip')}
-    said = {'format': 'gbrain-told/1', 'revision': E.get('PROOF_REVISION'), 'engine_sha256': its_sha256, 'old_brain': 'postgres' if server else 'pglite', 'began': datetime.fromtimestamp(began, timezone.utc).isoformat(timespec='seconds'), 'seconds': round(time.time()-began, 1), **({'first_try_stopped_by': first_try} if first_try else {}), 'sides': sides}
+    said = {'format': 'gbrain-told/1', 'revision': E.get('PROOF_REVISION'), 'engine_sha256': its_sha256, 'old_brain': 'postgres' if server else 'pglite', 'began': datetime.fromtimestamp(began, timezone.utc).isoformat(timespec='seconds'), 'seconds': round(time.time()-began, 1), **({'first_try_stopped_by': first_try, 'first_try': {'stopped_by': first_try, 'sides': before}} if first_try else {}), 'sides': sides}
     if keep: keep.write_text(json.dumps(said, indent=1, ensure_ascii=False)+'\n')
     hand_in(stages_of(said), its_sha256)

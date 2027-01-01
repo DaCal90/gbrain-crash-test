@@ -28,10 +28,13 @@
    "people/zoë-brandt, first saved on the Rust engine"
   ],
   "fact without its successor": [
-   "in the rows, facts.succession"
+   "in the rows, facts.succession: facts 3",
+   "in the rows, facts.succession: facts 4",
+   "in the rows, facts.succession: facts 5"
   ],
   "link is back": [
-   "in the rows, links.rows"
+   "in the rows, links.rows: the link from docs/guides/repair-codes to docs/guides/copying-a-pattern",
+   "in the rows, links.rows: the link from docs/guides/repair-codes to docs/guides/gallery-loans"
   ]
  }
 }

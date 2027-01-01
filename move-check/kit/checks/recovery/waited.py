@@ -13,6 +13,15 @@ def server_of(env):
     if old == 'postgres' and not name: raise LookupError('the old brain is on Postgres, and DURING_POSTGRES names no address')
     return name if name and old != 'pglite' else None
 def said_of(ok, words): return 'unknown' if re.search(r"isn't known whether|\"(?:status|code)\": ?\"(?:write_)?pending\"", words) else 'acknowledged' if ok else 'refused'   # a save that gbrain confirmed, refused, or left open
+HEADER = re.compile(r'\A---\n.*?\n---\n', re.S)
+def same_text(want, has):
+    """Whether the page says what was saved: True, False, or None where that can't be told, and then nobody may call it right.
+    gbrain keeps a header apart and gives the text without it, and an older one gave it with. Nothing is taken from what gbrain gives: a text may itself begin with two rules, and without a `name: value` after the first one they are no header. A timeline it keeps apart too and writes in its own words."""
+    if not isinstance(has, str): return None
+    has, bare, is_header = has.strip(), HEADER.sub('', want).strip(), lambda text: bool(re.match(r'---\n[^\n:]+:[ \n]', text))
+    if has == want.strip() or has == bare and is_header(want): return True
+    # The same text below a header that is written in another way: nobody can tell from here whether the header says the same.
+    return None if has == bare or 'imeline' in want or is_header(want) and is_header(has) and HEADER.sub('', has).strip() == bare else False
 def held(rounds):
     """Whether these returns show that nothing is lost: ENOUGH of them had an engine that waited and was refused, and in none did an engine get the brain that was left. What that one took in may be nowhere, also when nobody heard an answer."""
     met = [waited(r) for r in rounds]

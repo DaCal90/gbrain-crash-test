@@ -13,16 +13,16 @@ What gbrain says of a save, by its exit code and its own words, never by what is
   refused      an error of gbrain's own that says no, such as "This was not saved". It has to be nowhere
   no answer    killed, or no word, or "it isn't known whether this was saved", or it still waits. It may be there or not, and is never counted as confirmed, lost or refused
 A save that is sent again is a save of its own here, with `again_of`. It is never counted with the first ones. Exit code: 0 all verified, 1 something failed, 3 something is open, 2 a wrong command line."""
-import argparse, collections, hashlib, importlib.util, itertools, json, os, random, re, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, collections, hashlib, importlib.util, itertools, json, os, queue, random, re, shutil, signal, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit, urlunsplit
-MOVE, BACK = 'gbrain engine move', 'gbrain engine back'; CLOSING, BRINGING = 'line=Closing the brain for saves.', 'line=Bringing back what was saved on the Rust engine.'
+NOTHING = "wasn't moved, and it takes saves"; MOVE, BACK = 'gbrain engine move', 'gbrain engine back'; CLOSING, BRINGING = 'line=Closing the brain for saves.', 'line=Bringing back what was saved on the Rust engine.'
 # Name, where the move is killed, where the way back is killed, and what somebody runs after the first kill. A Postgres brain says itself in which state it is, a PGLite one is open in one program at a time.
 KILLS = {'pglite': [('copying-midway', 'line=Copying the brain.', BRINGING+'+700', 'move'), ('closed-bringing', CLOSING+'+150', BRINGING+'+100', 'move'), ('closed-given-up', CLOSING+'+150', 'file=moved-back.json', 'back')],
          'postgres': [('copying-returning', 'line=Copying the brain.', 'state=returning', 'move'), ('closing-midway', 'state=closing', 'state=returning+700', 'move'), ('closed-written', 'state=closing+150', 'file=moved-back.json', 'move'), ('moved-open', 'state=moved', 'state=open', 'move'), ('closing-given-up', 'state=closing', BRINGING+'+100', 'back')]}
-sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).resolve().parent.parent/'recovery')); from between import CHANGE, CHANGED, COPIES, PEOPLE, engines_of, held_of, put_between; from waited import waited
+sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).resolve().parent.parent/'recovery')); import so_far; from between import CHANGE, CHANGED, COPIES, PEOPLE, engines_of, held_of, put_between; from waited import waited
 sha = lambda b: hashlib.sha256(b).hexdigest(); HEADER = re.compile(r'\A---\n.*?\n---\n', re.S); body = lambda t: HEADER.sub('', t).strip()
 
 # ---- Made-up pages. The same number and edition always give the same text, and no two give the same.
@@ -196,43 +196,72 @@ def run_kill(o, name, stop, stop_back, then):
             if done['exit'] != 0 and not (b.server and b.found()['old_brain'] == 'open' and b.found()['config_engine'] == 'postgres'): raise RuntimeError('the return never finished: '+tail(done))
             b.one_more('after the return'); b.look('after the return'); listed = b.send_again()
         except Exception as e: error = b.hide(f'{type(e).__name__}: {e}')[:600]
+        if NOTHING in (error or ''):   # the brain is open and in use, so each save can still be looked for. Without that nobody may throw this recording away
+            try: b.look('after the brain was found open'); listed = b.send_again()
+            except Exception as e: error += b.hide(f'. And what is there then couldn\'t be read: {type(e).__name__}: {e}')[:300]
         return recording(b, 'gbrain-recovery/1', error, {'killed': [stop, stop_back, then], 'old_pages_changed': True}, commands=b.commands, writes=b.writes, reads=b.reads, listed_at_the_end=listed, engines=engines_of(b.home, b.rust, b.hide), held=held_of(b.home, b.rust))
 
 # ---- The same call sent again with its request_id, as an agent does that never got the answer. Through MCP.
+def waits(r): said = r.get('said') or r; return not r['ok'] and said.get('code') in ('unavailable', 'write_pending')
 class Agent:
+    # Seconds for one answer, for a save that gbrain is still writing, and for a program to end. gbrain itself says after 5 seconds that a save still waits. Whoever gets no answer in this time has none, and the run breaks off with that.
+    most, waiting, ending = 300, 600, 20
     def __init__(s, b): s.b = b
     def __enter__(s):
-        s.p = subprocess.Popen([*s.b.cli, 'serve'], cwd=s.b.o.checkout, env=s.b.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); s.n = 0
+        s.p = subprocess.Popen([*s.b.cli, 'serve'], cwd=s.b.o.checkout, env=s.b.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); s.n = 0; s.lines = queue.SimpleQueue(); threading.Thread(target=s.read, daemon=True).start()
         s.ask('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'move-check', 'version': '1'}}); s.p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'); s.p.stdin.flush(); return s
-    def ask(s, method, params):
-        s.n += 1; s.p.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': s.n, 'method': method, 'params': params})+'\n'); s.p.stdin.flush()
-        for line in s.p.stdout:
+    def read(s):
+        for line in s.p.stdout: s.lines.put(line)
+        s.lines.put(None)
+    def ask(s, method, params, most=None):
+        s.n += 1; until = time.monotonic()+(most or s.most)
+        try: s.p.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': s.n, 'method': method, 'params': params})+'\n'); s.p.stdin.flush()
+        except BrokenPipeError: until = min(until, time.monotonic()+s.ending)   # it takes no more questions. What it still says, or what it ended with, is below
+        while True:
+            try: line = s.lines.get(timeout=max(.01, until-time.monotonic()))
+            except queue.Empty: raise RuntimeError(f"gbrain serve is running and gave no answer to {params.get('name', method)}") from None
+            if line is None: break
             if (d := json.loads(line)).get('id') == s.n: return d.get('result') or {'isError': True, 'content': [{'text': json.dumps(d.get('error'))}]}
-        raise RuntimeError('gbrain serve ended')
+            if time.monotonic() > until: raise RuntimeError(f"gbrain serve is running and gave no answer to {params.get('name', method)}, only other messages")
+        try: code = s.p.wait(s.ending)
+        except subprocess.TimeoutExpired: raise RuntimeError('gbrain serve is running and has closed its answers') from None
+        raise RuntimeError(f'gbrain serve ended with {code}')
     def call(s, tool, **a):
-        r = s.ask('tools/call', {'name': tool, 'arguments': a}); return {'ok': not r.get('isError'), 'said': last_object(''.join(c.get('text', '') for c in r.get('content', [])))}
+        ask = lambda name, args, most=None: (r := s.ask('tools/call', {'name': name, 'arguments': args}, most)) and {'ok': not r.get('isError'), 'said': last_object(''.join(c.get('text', '') for c in r.get('content', [])))}
+        got, began = ask(tool, a), time.monotonic()
+        # On a busy machine gbrain answers after 5 seconds that it has accepted the save and is still writing it. What became of it is in the receipt, as its answer says.
+        while waits(got) and a.get('request_id') and time.monotonic()-began < s.waiting:
+            time.sleep(1); receipt = ask('get_write_request', {'request_id': a['request_id']}, max(1, began+s.waiting-time.monotonic())); said = receipt['said']
+            if receipt['ok'] and said.get('state') and said.get('retry_after_ms') is None: got = {'ok': said['state'] == 'committed', 'said': {**(said.get('outcome') or {}), 'state': said['state'], 'waited_for': round(time.monotonic()-began, 1)}}
+        return got
     def __exit__(s, *_):
-        s.p.stdin.close()
-        try: s.p.wait(20)
-        except subprocess.TimeoutExpired: s.p.kill()
+        try: s.p.stdin.close()
+        except BrokenPipeError: pass
+        try: s.p.wait(s.ending)
+        except subprocess.TimeoutExpired: s.p.kill(); s.p.wait()
 WAYS = {'repeat-on-the-old-engine': (False, None), 'repeat-on-rust': (True, None), 'repeat-after-the-move': (False, MOVE), 'repeat-after-the-return': (True, BACK)}
 # What was saved first, and what it means when the repeat changes it. In between somebody changed all but the last.
 STORY = {'corrected fact': ('back_again', 'a fact that was corrected since is told again'), 'forgotten fact': ('back_again', 'a fact that was forgotten since is told again'), 'deleted page': ('back_again', 'a page that was deleted since is there again'), 'page with a newer text': ('lost_write', 'the older text goes over the newer one'), 'page made again': ('lost_write', 'a page that somebody made again since is deleted'), 'fact and date': ('twice', 'what nobody changed is there once more')}
 def run_repeat(o, name):
     """An agent never got the answers to its calls. Somebody goes on working, the brain changes its engine or stays, and the agent sends the same calls again, word for word, each with its request_id."""
-    on_rust, way = WAYS[name]; ids = lambda n: f'{n:08d}-1111-4111-8111-111111111111'; rows = []; error = None; who = lambda n: f'people/{n}-example'
+    on_rust, way = WAYS[name]; ids = lambda n: f'{n:08d}-1111-4111-8111-111111111111'; was = before = after = error = None; confirmed = 0; calls, first, again, later = [], [], [], {}; who = lambda n: f'people/{n}-example'
     with Brain(o, name) as b:
-        def facts(n): return sorted(f['fact'] for f in last_object(b.gbrain(['recall', '--entity', who(n), '--json'])[3])['facts'])
+        def facts(n):
+            _, _, code, out, err = b.gbrain(['recall', '--entity', who(n), '--json'])
+            if code: raise RuntimeError(f'gbrain recall ended with {code}: {(err+out).strip()[-200:]}')
+            return sorted(f['fact'] for f in last_object(out)['facts'])
         def page(p):
             _, _, code, out, err = b.gbrain(['get', p, '--json']); said = last_object(out) or last_object(err)
             return re.sub(r'\s+', ' ', body(said['compiled_truth']).split('## Facts')[0]+' '+str(said.get('timeline') or ''))[:400].strip() if code == 0 else 'not there' if said.get('code') == 'page_not_found' else f"can't be read: {said.get('code')}"
         def change(what, args):
-            if b.command(what, args)['exit'] != 0: raise RuntimeError(f'{what} never finished')
+            if (c := b.command(what, args))['exit'] != 0: raise RuntimeError(f"{what} never finished, it ended with {-9 if c['signal'] == 'SIGKILL' else c['signal'] or c['exit']}: {' '.join(l for _, l in c['lines'][-3:])}")
         state = lambda: {'corrected fact': facts('ben'), 'forgotten fact': facts('cleo'), 'deleted page': page('notes/lighthouse'), 'page with a newer text': page('notes/harbour'), 'page made again': page('notes/pier'), 'fact and date': [facts('anna'), f"{page(who('anna')).count('Anna took the ferry')} times the date"]}; move = ['engine', 'move', '--to', str(b.rust), '--leave-out', 'proposals']
         try:
             for n in ('anna', 'ben', 'cleo'):
                 if b.gbrain(['put', who(n), '--force', '--json'], f'---\ntype: person\ntitle: {n.title()} Example\n---\n\n# {n.title()} Example\n\nA made-up person.\n')[2]: raise RuntimeError('the first pages were not saved')
+                confirmed += 1
             if b.gbrain(['put', 'notes/pier', '--force', '--json'], '# Pier\n\nThe old pier.\n')[2]: raise RuntimeError('the first pages were not saved')
+            confirmed += 1
             if on_rust: change(MOVE, move)
             fact = lambda n, what: {'fact': what, 'provenance': 'a made-up chat', 'entity': who(n)}
             calls = [('corrected fact', 'remember', fact('ben', 'Ben Example has his birthday on 3 March.')), ('forgotten fact', 'remember', fact('cleo', 'Cleo Example owns a red boat.')), ('deleted page', 'put_page', {'slug': 'notes/lighthouse', 'content': '# Lighthouse\n\nA made-up lighthouse.\n'}),
@@ -241,13 +270,16 @@ def run_repeat(o, name):
                 first = [a.call(tool, **args, request_id=ids(n)) for n, (_, tool, args) in enumerate(calls, 1)]; id_of = lambda n: str(first[n]['said'].get('id'))
                 later = {'corrected fact': a.call('remember', **fact('ben', 'Ben Example has his birthday on 5 May.'), replaces=id_of(0), request_id=ids(11)), 'forgotten fact': a.call('forget', **{'fact_id' if on_rust else 'id': id_of(1)}, reason='the user asked for it', request_id=ids(12)),
                          'deleted page': a.call('delete_page', slug='notes/lighthouse', force=True, request_id=ids(13)), 'page with a newer text': a.call('put_page', slug='notes/harbour', content='# Harbour\n\nThe harbour opens at seven, says the port.\n', force=True, request_id=ids(14)), 'page made again': a.call('put_page', slug='notes/pier', content='# Pier\n\nThe new pier, built this year.\n', force=True, request_id=ids(15))}
+            was = state() if way else None   # what gets lost on the way itself would be equally gone before and after the repeat
             if way: change(way, move if way == MOVE else ['engine', 'back'])
             before = state()
             with Agent(b) as a: again = [a.call(tool, **args, request_id=ids(n)) for n, (_, tool, args) in enumerate(calls, 1)]
-            after = state(); brief = lambda r: {'ok': r['ok'], **{k: str(r['said'][k])[:200] for k in ('state', 'status', 'code', 'message') if r['said'].get(k) is not None}}
-            rows = [{'case': c, 'calls': [{'tool': t, 'first': brief(f), 'again': brief(g)} for (k, t, _), f, g in zip(calls, first, again) if k == c], 'later': brief(later[c]) if c in later else None, 'before': before[c], 'after': after[c]} for c in STORY]
+            after = state()
         except Exception as e: error = b.hide(f'{type(e).__name__}: {e}')[:600]
-        return recording(b, 'gbrain-repeat/1', error, {'changed_engine_with': way}, rows=rows)
+        # Also when it broke off: what the way had lost by then was seen, and may not go with the error.
+        brief = lambda r: {'ok': r['ok'], **{k: str(r['said'][k])[:200] for k in ('state', 'status', 'code', 'message', 'waited_for') if r['said'].get(k) is not None}}
+        rows = [{'case': c, 'calls': [{'tool': t, 'first': brief(f), 'again': g and brief(g)} for (k, t, _), f, g in zip(calls, first, again or [None]*len(first)) if k == c], 'later': brief(later[c]) if c in later else None, **({'before_the_change': was[c]} if way else {}), 'before': before[c], 'after': after and after[c]} for c in STORY] if before else []
+        return recording(b, 'gbrain-repeat/1', error, {'changed_engine_with': way}, rows=rows, **({'confirmed_before_the_error': confirmed} if error else {}))
 
 # ---- Judging. recovery_check.py follows each first save. What was sent again is looked at beside it, so that it never hides what became of the first one.
 def judge_of_saves():
@@ -262,7 +294,7 @@ def follow(rc, j):
     seen = {r['page']: r for r in j['reads'] if r['phase'] == 'after sending again'}; listed = (j.get('listed_at_the_end') or {}).get('pages', []); names = collections.Counter(listed); again = []
     for w in (w for w in j['writes'] if w.get('again_of')):
         r, one, n = seen.get(w['page']), first[w['again_of']], names[w['page']]
-        fate = 'still no answer' if w['answer'] == 'unknown' else 'refused again' if w['answer'] == 'refused' else 'not read' if not r or r['state'] == 'unreadable' or not listed else 'confirmed and not there' if r['state'] == 'absent' else 'another text' if not is_there(r, w) else 'there once' if n == 1 else f'in the list {n} times'
+        fate = 'still no answer' if w['answer'] == 'unknown' else 'not read' if not r or r['state'] == 'unreadable' else 'refused again' if w['answer'] == 'refused' else 'not read' if not listed else 'confirmed and not there' if r['state'] == 'absent' else 'another text' if not is_there(r, w) else 'there once' if n == 1 else f'in the list {n} times'
         again.append({'of': j['rehearsal'], 'page': w['page'], 'first': one['answer'], 'was_there_before': is_there(last_look.get(w['page']), one), 'fate': fate, 'why': w.get('why')})
     return {'j': j, 'checks': {c['check']: c for c in checks}, 'first': first, 'again': again, 'answers': collections.Counter(w['answer'] for w in first.values()), 'lost': [(first[i], k, how) for i, (k, how) in outcomes.items() if k in ('lost', 'contradictory')], 'refused_but_there': [first[i] for i, (k, _) in outcomes.items() if k == 'refused_but_there'],
             'extra': sorted(set(names)-{w['page'] for w in j['writes']}), 'too_late': [c['asked_to_stop'] for c in j['commands'] if c['asked_to_stop'] and not c['signal']]}
@@ -270,11 +302,43 @@ def after_the_copy(j):
     """Confirmed edits and deletions of pages that a copy had already looked at. None for an older recording, where nobody changed any, and for PGLite, where nobody can."""
     if not j['scope'].get('old_pages_changed') or j['scope'].get('from') != 'postgres': return None
     return collections.Counter(w['op'] for w in j['writes'] if w.get('after_the_copy_looked') and w['answer'] == 'acknowledged')
+def has_loss(f):
+    """Whether it shows a save that is gone, there although it was refused, there twice, or there without anybody having sent it. That counts also when the recording broke off."""
+    return bool(f['lost'] or f['refused_but_there'] or f['extra'] or any(a['fate'] not in ('there once', 'still no answer', 'not read') for a in f['again']))
 def is_wrong(f):
     """Whether this recording has a fault in it. Such a one is never made again."""
-    return bool(f['lost'] or f['refused_but_there'] or f['extra'] or any(f['checks'].get(c, {}).get('status') == 'fail' for c in NEEDED) or any(a['fate'] not in ('there once', 'still no answer', 'not read') for a in f['again']))
+    return has_loss(f) or never_ends(f) or any(f['checks'].get(c, {}).get('status') == 'fail' for c in NEEDED)
+def never_ends(f): return any(f['checks'].get(c, {}).get('status') == 'fail' for c in NEEDED if c.endswith('_finished'))
+def broke_off(j):
+    """Whether a recording ended with an error that another one, which is right, doesn't make undone: nobody had looked at all of its saves yet. When the machine ended gbrain (signal 9), only if gbrain had confirmed a save by then that nobody looked for any more. Not when there was nothing to bring back: then each save was read and is right, or `stays` keeps it."""
+    last = [c for c in j.get('commands', []) if 'held_in' not in c][-1:]; machine = 'ended with -9' in (j['error'] or '') or any(c.get('signal') == 'SIGKILL' and not c.get('asked_to_stop') for c in last)
+    return bool(j['error']) and NOTHING not in j['error'] and (not machine or not_looked_for(j))
+def not_looked_for(j):
+    """Whether gbrain had confirmed a save that nobody looked for once the last command was over."""
+    if j['format'] != 'gbrain-recovery/1': return bool(j.get('confirmed_before_the_error', 1))
+    return bool({w['page'] for w in j['writes'] if w['answer'] == 'acknowledged'} & set(unread({'j': j})))
+def tries_before(j):
+    """What is to be said of the tries before this one."""
+    return [f"The try before it broke off, and nobody knows which of the two is the rule: {t['error'][:300]}" for t in j.get('earlier_tries', []) if t['never_finished']][:1]
+def unread(f):
+    """The pages that nobody could read once the last command was over, or that nobody tried to. While there is one, a recording without a loss doesn't say that there is none."""
+    j = f['j']; over = max([c['end'] for c in j['commands']], default=0); last = {r['page']: r for r in j['reads'] if r['phase'] != 'after sending again'}
+    return [p for p in dict.fromkeys(w['page'] for w in j['writes']) if p not in last or last[p]['state'] == 'unreadable' or last[p]['from'] < over]+([] if (j.get('listed_at_the_end') or {}).get('pages') else ['the list of all pages'])
+def confirmed(r):
+    """Whether gbrain had confirmed all that was saved for this case before the repeat. What still waited can come in late, and then a difference is no loss. An older recording that broke off has no calls: there the later save, which went over the first one, has to be confirmed."""
+    return all(c['first']['ok'] for c in r['calls']) and bool(r['later']['ok'] if r['later'] else r['calls'])
+def lost_on_the_way(r): return confirmed(r) and None not in (r.get('before_the_change'), r['before']) and r['before_the_change'] != r['before'] and "can't be read" not in json.dumps([r['before_the_change'], r['before']])
+def stays(j):
+    """Whether a recording is kept as it is. One with an error is made once more, but never one with a loss in it, nor one in which there was nothing to bring back and not every page could be read."""
+    if not j['error']: return True
+    if j['format'] == 'gbrain-repeat/1': return any(map(lost_on_the_way, j['rows']))
+    return j['format'] == 'gbrain-recovery/1' and (has_loss(f := follow(judge_of_saves(), j)) or NOTHING in j['error'] and bool(unread(f)))
 def judge(places, subject=None, to=None, wanted=(), broken={}):
-    files = [f for p in places for f in (sorted(p.glob('*.json')) if p.is_dir() else [p])]; of_file = {p.stem: p for p in files}; J = {p.stem: j for p in files if isinstance(j := json.loads(p.read_text()), dict) and j.get('format') in ('gbrain-recovery/1', 'gbrain-repeat/1')}; out = []
+    files = [f for p in places for f in (sorted(p.glob('*.json')) if p.is_dir() else [p])]; of_file, J, out = {}, {}, []
+    for p in files:
+        if not isinstance(j := json.loads(p.read_text()), dict) or j.get('format') not in ('gbrain-recovery/1', 'gbrain-repeat/1'): continue
+        # A file may have any name. Which brain the repeated calls are of, the recording says itself.
+        n = own if (own := j.get('rehearsal')) in WAYS and own not in J and j['format'] == 'gbrain-repeat/1' else p.stem if p.stem not in J else str(p); J[n], of_file[n] = j, p
     if not J and not wanted: print(f"no recording in {', '.join(map(str, places))}", file=sys.stderr); return 2
     of = lambda j: (j['revision']['commit'], j['revision']['engine_sha256']); subject = tuple(subject or collections.Counter(map(of, J.values())).most_common(1)[0][0])
     stage = lambda name, status, why, findings=(), evidence=None: out.append({'stage': name, 'status': status, 'why': why, **({'findings': list(findings)} if findings else {}), 'evidence': evidence or {}})
@@ -292,8 +356,9 @@ def judge(places, subject=None, to=None, wanted=(), broken={}):
         # No loss says something only when an engine had waited for the way back to end, and was refused. An older recording doesn't say.
         got, held = waited(f['j']); none = f"none of {a['acknowledged']} confirmed saves is gone after {kills} kills, but "; lucky = none+('an engine got the brain that was left. What it took in from then on may be nowhere, so that proves nothing' if got else "no save's engine had waited for the way back to end, so that proves nothing" if 'engines' in f['j'] else "the recording doesn't say whether a save's engine had waited for the way back to end, so that proves nothing") if got or not held else ''
         late = after_the_copy(f['j']); came = '' if late is None else f". Confirmed after the copy had looked at the brain: {late['save']} changed and {late['delete']} deleted"; lucky = lucky or (none+'nobody had changed one page and deleted another after the copy had looked at the brain, so that proves nothing about such pages' if late is not None and len(late) < 2 else '')
+        tries = f['j'].get('earlier_tries', []); stuck = tries_before(f['j']); lucky = f"all {a['acknowledged']} confirmed saves are there in this try. {stuck[0]}" if stuck else lucky
         why = f"{len(f['lost'])} of {a['acknowledged']} confirmed saves are gone after {kills} kills" if f['lost'] else f['j']['error'] or f"the kill came too late, so nothing was stopped at {' and '.join(f['too_late'])}" if f['j']['error'] or f['too_late'] else '; '.join(f"{c}: {f['checks'][c]['reason']}" for c in failed+open_) or lucky or f"all {a['acknowledged']} confirmed saves are there after {kills} kills, and {held} {'engine that' if held == 1 else 'engines that'} had waited for the way back to end {'was' if held == 1 else 'were'} refused{came}"
-        stage(f'killed and run again: {n}', 'failed' if found else 'blocked' if f['j']['error'] or open_ or f['too_late'] or lucky else 'verified', why, found, {'engines_that_got_the_brain_that_was_left': got, 'engines_refused_after_they_waited': held, 'confirmed': a['acknowledged'], 'confirmed_and_gone': len(f['lost']), 'refused': a['refused'], 'without_an_answer': a['unknown'], 'sent_again': len(f['again']), **({} if late is None else {'edits_after_the_copy_looked': late['save'], 'deletions_after_the_copy_looked': late['delete']}), 'checks': checks, 'commands': story, 'recording_sha256': sha(of_file[n].read_bytes())})
+        stage(f'killed and run again: {n}', 'failed' if found else 'blocked' if f['j']['error'] or open_ or f['too_late'] or lucky else 'verified', why, found, {'engines_that_got_the_brain_that_was_left': got, 'engines_refused_after_they_waited': held, 'confirmed': a['acknowledged'], 'confirmed_and_gone': len(f['lost']), 'refused': a['refused'], 'without_an_answer': a['unknown'], 'sent_again': len(f['again']), **({'earlier_tries': tries, 'never_finished_before': bool(stuck)} if tries else {}), **({} if late is None else {'edits_after_the_copy_looked': late['save'], 'deletions_after_the_copy_looked': late['delete']}), 'checks': checks, 'commands': story, 'recording_sha256': sha(of_file[n].read_bytes())})
     if F:
         again = [a for f in F.values() for a in f['again']]
         for word, name, never in (('refused', 'refused saves are nowhere, and there once when they are sent again', 'gbrain refused nothing here, so this was never tried'), ('unknown', 'saves without an answer are there once when they are sent again', '')):
@@ -305,16 +370,21 @@ def judge(places, subject=None, to=None, wanted=(), broken={}):
             stage(name, 'failed' if found else 'blocked' if open_ or not some else 'verified', f"{len(found)} of {len(some)} aren't right" if found else never if not some else f'{len(open_)} of {len(some)} still have no answer' if open_ else right, found, {'saves': len(some), 'there_before': before, 'sent_again': dict(collections.Counter(a['fate'] for a in some)), 'what_gbrain_said': dict(collections.Counter(re.sub(r'[0-9a-f]{8}-[0-9a-f-]{27}', 'ID', w.get('why', ''))[:200] for f in F.values() for w in f['first'].values() if w['answer'] == word).most_common(5))})
     R = {n: j for n, j in J.items() if j['format'] == 'gbrain-repeat/1'}
     if R or any(n in WAYS for n in wanted):
-        found, open_, seen = [], [f"{n}: {j['error']}" for n, j in R.items() if j['error']]+[f"{n} couldn't be recorded: {broken.get(n, 'nobody knows why')}" for n in wanted if n in WAYS and n not in R], {}
+        on_the_way = lambda n, r: {'kind': 'lost_on_the_way', 'name': f"{n}: {r['case']}", 'what': f"the way itself changed it, before anything was sent again. Before it: {json.dumps(r['before_the_change'], ensure_ascii=False)[:160]}. After it: {json.dumps(r['before'], ensure_ascii=False)[:200]}"}
+        found, open_, seen = [], [f"{n}: {j['error']}" for n, j in R.items() if j['error']]+[f"{n} couldn't be recorded: {broken.get(n, 'nobody knows why')}" for n in wanted if n in WAYS and n not in R]+[f'{n}: {said}' for n, j in R.items() for said in tries_before(j)], {}
         for n, j in R.items():
+            if not j['error']: open_ += [f'{n}: {c} was never tried' for c in STORY if c not in {r['case'] for r in j['rows']}]
             for r in j['rows']:
-                if not all(c['first']['ok'] for c in r['calls']) or (r['later'] and not r['later']['ok']) or "can't be read" in json.dumps([r['before'], r['after']]): open_.append(f"{n}: {r['case']} was not tried to the end"); continue
-                kind, what = STORY[r['case']]; same = r['before'] == r['after']; seen.setdefault(n, {})[r['case']] = 'unchanged' if same else 'changed'
+                if lost_on_the_way(r): found.append(on_the_way(n, r))   # whatever became of the repeat after it
+                if not r['calls'] or not confirmed(r) or r['before'] is None or r['after'] is None or "can't be read" in json.dumps([r.get('before_the_change'), r['before'], r['after']]): open_.append(f"{n}: {r['case']} was not tried to the end"); continue
+                kind, what = STORY[r['case']]; same = r['before'] == r['after']
+                if same and any(not c['again'] or waits(c['again']) for c in r['calls']): open_.append(f"{n}: {r['case']}: the repeat was still waiting when the brain was looked at"); continue
+                seen.setdefault(n, {})[r['case']] = 'unchanged' if same else 'changed'
                 if not same: found.append({'kind': kind, 'name': f"{n}: {r['case']}", 'what': f"{what}. Before the repeat: {json.dumps(r['before'], ensure_ascii=False)[:160]}. After it: {json.dumps(r['after'], ensure_ascii=False)[:200]}"})
         # What also happens in a brain that never changed its engine has nothing to do with the move.
-        stays = [n for n in seen if not WAYS[n][1]]; calm = len(stays) == 2 and not any(x['name'].split(': ')[0] in stays for x in found); told = {}
+        stays = [n for n in seen if n in WAYS and not WAYS[n][1]]; calm = len(stays) == 2 and not any(x['name'].split(': ')[0] in stays for x in found); told = {}
         for x in found: told.setdefault(x['name'].split(': ')[0].removeprefix('repeat-').replace('-', ' '), []).append(x['what'].split('. ')[0])
-        stage('a call sent again with its request_id changes nothing', 'failed' if found else 'blocked' if open_ or len(seen) < len(WAYS) else 'verified', '. '.join(f"{w[0].upper()+w[1:]} {', '.join(x)}" for w, x in told.items())+('. While the brain stays on one engine nothing changes' if calm else '') if found else '; '.join(open_[:3]) or (f'only {len(seen)} of {len(WAYS)} brains were asked' if len(seen) < len(WAYS) else f"{sum(map(len, seen.values()))} times in {len(seen)} brains"), found, {'brains': seen, 'open': open_})
+        stage('a call sent again with its request_id changes nothing', 'failed' if found else 'blocked' if open_ or len(seen.keys() & WAYS.keys()) < len(WAYS) else 'verified', '. '.join(f"{w[0].upper()+w[1:]} {', '.join(x)}" for w, x in told.items())+('. While the brain stays on one engine nothing changes' if calm else '') if found else '; '.join(open_[:3]) or (f'only {len(seen.keys() & WAYS.keys())} of {len(WAYS)} brains were asked' if len(seen.keys() & WAYS.keys()) < len(WAYS) else f"{sum(map(len, seen.values()))} times in {len(seen)} brains"), found, {'brains': seen, 'open': open_})
     if to: part = to.with_name(to.name+'.part'); part.write_text(json.dumps({'schema': 'gbrain-release-proof/1', 'subject': {'revision': subject[0], 'engine_sha256': subject[1]}, 'stages': out}, indent=1, ensure_ascii=False)+'\n'); part.rename(to)
     for s in out: print(f"{s['status']:<11} {s['stage']}: {s['why']}", flush=True)
     have = {s['status'] for s in out}; return 1 if 'failed' in have else 3 if have != {'verified'} else 0
@@ -335,24 +405,32 @@ def main():
     o.subject = {'commit': o.revision, 'kind': 'other' if wrong or not (listed or check) else 'full', 'version': (o.checkout/'VERSION').read_text().strip(), 'engine_sha256': sha(o.engine.read_bytes()), 'tree': {'files': len(listed), 'differ': len(wrong), 'which': wrong[:10]} if listed else 'compared by release-proof.ts'}
     def killed(name, stop, back, then):
         """On a fast machine a command can be over before the kill. Then once more, a quarter as late each time. Also once more when no save's engine had waited for the way back to end, or nobody had changed a page that was copied already, but never when anything is wrong."""
-        late = 0
+        late = early = 0
         for _ in range(int(env.get('AGAIN_TRIES') or 3)):
-            sooner = [re.sub(r'\+(\d+)$', lambda m: f'+{int(m[1])//4**late}', x) for x in (stop, back)]; j = run_kill(o, name, *sooner, then)
-            if not j['error'] and is_wrong(follow(judge_of_saves(), j)): break
+            sooner = [re.sub(r'\+(\d+)$', lambda m: f'+{int(m[1])//4**late+400*early}', x) for x in (stop, back)]; j = run_kill(o, name, *sooner, then)
+            if is_wrong(follow(judge_of_saves(), j)) if not j['error'] else stays(j): break
+            if NOTHING in (j['error'] or ''): early += 1; continue   # the kill came before the brain was closed, or after the last step: there was nothing to bring back, and every save was read and is right
+            if j['error']: break
             if any(c['asked_to_stop'] and not c['signal'] for c in j['commands']): late += 1
-            elif j['error'] or any(waited(j)) and ((changed := after_the_copy(j)) is None or len(changed) == 2): break
+            elif any(waited(j)) and ((changed := after_the_copy(j)) is None or len(changed) == 2): break
         return j
     cases = {**{n: (lambda name, a=a: killed(name, *a)) for n, *a in KILLS[db]}, **{n: (lambda name: run_repeat(o, name)) for n in WAYS}}; only = set(o.only.split(',')) if o.only else set(cases)
     if only-set(cases): ap.error(f"no such case: {', '.join(sorted(only-set(cases)))}. There are {', '.join(cases)}")
-    broken = {}
+    broken, telling = {}, threading.Lock()
     def one(name):
         file = o.out/f'{name}.json'
-        if file.exists() and (was := json.loads(file.read_text()))['revision'] == o.subject and not was['error']: return
+        was = json.loads(file.read_text()) if file.exists() else None; was = was if was and was['revision'] == o.subject else None
+        if was and stays(was): return
         began = time.monotonic()
         try: j = cases[name](name)
         except Exception as e: broken[name] = f'{type(e).__name__}: {e}'[:400]; print(f'            {name}: {broken[name]}', file=sys.stderr, flush=True); return
+        # What an earlier try ended with is kept beside the new one. When it broke off, a second one that is right doesn't make that undone.
+        if was: j['earlier_tries'] = [*was.get('earlier_tries', []), {'error': was['error'], 'never_finished': broke_off(was)}]
+        elif name in broken: j['earlier_tries'] = [{'error': broken[name], 'never_finished': not re.search('ended with -9|psql: ', broken[name])}]   # it left no recording: gbrain init failed. What the machine ended or the server of the test refused isn't gbrain's
         part = o.out/f'{name}.part'; part.write_text(json.dumps(j, indent=1, ensure_ascii=False)+'\n'); part.rename(file); print(f"            recorded {name}, {time.monotonic()-began:.0f} s{': '+j['error'] if j['error'] else ''}", file=sys.stderr, flush=True)
-    some = [n for n in cases if n in only]; done = lambda n: (o.out/f'{n}.json').exists() and not json.loads((o.out/f'{n}.json').read_text())['error']
+        if check:
+            with telling: so_far.say(env['PROOF_STAGES'], Path(__file__).resolve(), '--revision', o.revision, '--engine-sha256', o.subject['engine_sha256'], '--judge', o.out, '--stages', env['PROOF_STAGES']+'.part')
+    some = [n for n in cases if n in only]; done = lambda n: (o.out/f'{n}.json').exists() and stays(json.loads((o.out/f'{n}.json').read_text()))
     with ThreadPoolExecutor(o.at_once or (3 if o.postgres_env else 1)) as pool: list(pool.map(one, some))
     # A small machine kills one of several brains. What didn't get to its end goes once more, alone.
     for n in some:

@@ -6,7 +6,7 @@ Each difference between the brain that moved and the one that stayed is one of t
   on the Rust engine   answered otherwise there, and right again after the way back
   a limit              gbrain says by name that this engine doesn't have it, or it is the same without a move and `gbrain engine back` names the page
   not shown            this evidence can't say: wrong without a move too, no control, an error in the control, or a side stopped"""
-import json, sys
+import json, re, sys
 FORMAT = 'gbrain-compare/1'
 PHASES = ('before the move', 'on Rust, right after the move', 'on Rust, after some work', 'after the way back', 'after gbrain dream'); BACK = PHASES[3:]
 SUBJECTS = ('facts', 'dates', 'links', 'tags', 'replacements', 'late links', 'private marks', 'arrivals'); NONE = object()
@@ -39,7 +39,41 @@ def judged(said):
         out.append(one)
     return out
 
-def stages_of(said):
+# The machine ended it (signal 9), and not gbrain. That says nothing about gbrain.
+ENDED = ('ended with -9', 'killed from outside')
+FIRST = 'both brains got to their end at the first try'
+def reasons(first, looked):
+    """Why the first two brains stopped, as far as a second try that is right doesn't make it undone. Also of the one that hadn't been the reason for the second try. `looked`: somebody had looked at the brain that moved after the way back."""
+    why = {n: first['stopped_by'].get(n) or s['stopped_by'] for n, s in first['sides'].items() if s['stopped_by']}; out = [f"one of them stopped, and the next try got to its end. Nobody knows which of the two is the rule: {' '.join(w.split())[-300:]}" for w in why.values() if not any(e in w for e in ENDED)][:1]
+    # While a brain is made nothing is saved in it yet. Later gbrain has confirmed something by then.
+    if not looked and any(e in why.get('trip', '') for e in ENDED) and not re.search(r'\binit\b[^:]*(?:ended with -9|killed from outside)', why['trip']): out.append(f"the machine ended the brain that moved (signal 9), and nobody looked any more at what gbrain had confirmed in it: {' '.join(why['trip'].split())[:200]}")
+    return out
+def with_first_try(stages, said):
+    """Where the two brains were made again because one had stopped: what the first two had shown by then counts too, and a command of gbrain that failed there isn't undone by one that worked later."""
+    first = said.get('first_try')
+    if not first: return stages
+    trip, stay = ({(l['phase'], a['subject'], a['case']): a for l in first['sides'][n]['looks'] for a in l['answers']} for n in ('trip', 'stay')); phases = {p for p, *_ in trip}; open_ = reasons(first, BACK[0] in phases); early = []
+    shown = {s['stage']: s['findings'] for s in stages_of_one({**said, 'first_try': None, 'sides': first['sides']}) if s['stage'].endswith((' after the way back', ' on the Rust engine'))}
+    for s in stages:
+        more = [f for f in shown.get(s['stage'], []) if f['name'] not in {x['name'] for x in s['findings']}]
+        # A brain that was stopped before its last look can't say what stays wrong, and the next one was right. So nobody knows.
+        if more and s['stage'].endswith(' after the way back') and BACK[1] not in phases: early += [f"{f['name']}: {f['what']}" for f in more]; continue
+        if more: s |= {'status': 'failed', 'why': f"{s['why']}. {len(more)} {'was' if len(more) == 1 else 'were'} wrong in a first try, which was stopped", 'findings': s['findings']+more}
+    if early: open_.append(f"{len(early)} {'answer was' if len(early) == 1 else 'answers were'} wrong in a first try that was stopped before `gbrain dream`, and right in the next: {'; '.join(early)[:400]}")
+    second, alone = {(l['phase'], a['subject'], a['case']): a for l in said['sides']['stay']['looks'] for a in l['answers']}, {}
+    for key in dict.fromkeys([*trip, *(k for k in stay if k[0] in phases)]):
+        a, b, (phase, _, case) = trip.get(key), stay.get(key, {}), key
+        if phase == PHASES[0] or 'cannot' in (a or {}): continue
+        if a is None: alone[f'{case}: {phase}: it was never asked there'] = 1; continue
+        # Where only the other brain says what is right and it had stopped, the one of the next try says it: both got the same steps. With a right answer beside it `shown` has it already, and the same in both is no fault of the move.
+        want, is_ = a.get('want'), a.get('got', NONE); right = want if want is not None else b.get('got', second.get(key, {}).get('got', NONE))
+        if is_ is not NONE and is_ == right or 'got' in b and (want is None or b['got'] == want or is_ == b['got']): continue
+        alone[f"{case}: {phase}: {a.get('error') or (differs(right, is_)[1] if right is not NONE else 'it is '+json.dumps(is_, ensure_ascii=False))}"] = 1
+    if alone: open_.append(f"{len(alone)} {'answer' if len(alone) == 1 else 'answers'} of a first try, which was stopped, nobody could compare with a right one beside it: {'; '.join(alone)[:400]}")
+    if open_: stages.append({'stage': FIRST, 'status': 'blocked', 'why': '. '.join(open_), 'findings': [], 'evidence': {'stopped_by': first['stopped_by']}})
+    return stages
+def stages_of(said): return with_first_try(stages_of_one(said), said)
+def stages_of_one(said):
     all_ = judged(said); stopped = [f"the brain that {dict(stay='stayed', trip='moved')[n]} stopped: {s['stopped_by'][:300]}" for n, s in said['sides'].items() if s['stopped_by']]; held = (said['sides']['trip'].get('back') or {}).get('held') or []; out = []; table = {}
     for subject in SUBJECTS:
         its = [o for o in all_ if o['subject'] == subject]; cases = list(dict.fromkeys(o['case'] for o in its)); lost, later, rust = [], [], []

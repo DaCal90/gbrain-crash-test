@@ -18,7 +18,7 @@ o = ap.parse_args(); tree, engine = Path(o.checkout).resolve(), Path(o.engine).r
 texts = Path(__file__).resolve().parents[2] / 'release-proof/fixture/before/docs/guides'
 docs = [p for p in sorted(texts.rglob('*.md')) if 500 < p.stat().st_size < 20_000]
 if len(docs) < 12: sys.exit(f'{len(docs)} texts of 500 to 20,000 bytes in {texts}, and 12 are needed')
-sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).resolve().parent)); from between import PEOPLE, engines_of, held_of, put_between; from waited import is_enough, said_of, waited
+sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).resolve().parent)); from between import PEOPLE, engines_of, held_of, put_between; from waited import is_enough, said_of, same_text, waited
 class Agent:
     """One `gbrain serve`, spoken to over stdio."""
     def __init__(self, env):
@@ -51,9 +51,14 @@ def sql(text):
 def address(name):
     from urllib.parse import urlsplit, urlunsplit
     return urlunsplit(urlsplit(server)._replace(path='/' + name))
+def keep():
+    """After each return, whole: what the first ones showed is there when a later one breaks off or somebody stops this."""
+    part = Path(f'{o.out}.part'); part.write_text(json.dumps({'old_brain': 'postgres' if server else 'pglite', 'version': (tree / 'VERSION').read_text().strip(), 'rounds': rounds}, indent=1) + '\n'); part.replace(o.out)
+Path(o.out).unlink(missing_ok=True)   # an older one isn't about this run
 for n in range(max(o.times, o.most)):
     if is_enough(rounds, o.times): break
-    home = Path(tempfile.mkdtemp(prefix='save-during-return-')); (home / 'tmp').mkdir(); T0 = time.monotonic(); now = lambda: round(time.monotonic() - T0, 3)
+    home = Path(tempfile.mkdtemp(prefix='r-'))   # short: GBrain's socket is below it, and a socket's path has 103 bytes at most
+    (home / 'tmp').mkdir(); T0 = time.monotonic(); now = lambda: round(time.monotonic() - T0, 3)
     env = {'PATH': os.environ['PATH'], 'HOME': str(home), 'GBRAIN_HOME': str(home), 'TMPDIR': str(home / 'tmp'), 'TZ': 'UTC', 'NO_COLOR': '1', 'GBRAIN_SEARCH_ARMS': 'keyword', 'GBRAIN_RUST_NEXT_BIN': str(put_between(home, engine)), **({'BUN_RUNTIME_TRANSPILER_CACHE_PATH': C} if (C := os.environ.get('BUN_RUNTIME_TRANSPILER_CACHE_PATH')) else {})}
     def gbrain(*args, text=None):
         began = now(); p = subprocess.run(['bun', '--no-env-file', 'src/cli.ts', *args], cwd=tree, env=env, input=text, capture_output=True, text=True)
@@ -65,7 +70,7 @@ for n in range(max(o.times, o.most)):
     move = gbrain('engine', 'move', '--to', str(home / 'rust'), '--leave-out', 'proposals')
     if move['exit'] != 0:
         # Then there is no return to look at. It is counted apart, and is neither good nor bad for the question here.
-        why = (move['out'] + move['err']).strip()[-400:]; rounds.append({'round': n + 1, 'not_tested': why, 'saves': [], 'acknowledged_and_not_there': []}); print(f'round {n + 1}: not tested, the move ended with {move["exit"]}: {why[-200:]!r}', flush=True)
+        why = (move['out'] + move['err']).strip()[-400:]; rounds.append({'round': n + 1, 'not_tested': why, 'move_exit': move['exit'], 'saves': [], 'acknowledged_and_not_there': []}); keep(); print(f'round {n + 1}: not tested, the move ended with {move["exit"]}: {why[-200:]!r}', flush=True)
         subprocess.run([str(engine), 'stop', str(home / 'rust')], capture_output=True); shutil.rmtree(home, ignore_errors=True); server and sql(f'DROP DATABASE IF EXISTS "{base}" WITH (FORCE)'); continue
     must(gbrain('put', 'guides/on-rust', '--force', '--json', text=docs[1].read_text()))
     agent = Agent(env); first = agent.save('guides/agent-before', docs[2].read_text(), str(uuid.uuid4()))
@@ -88,8 +93,7 @@ for n in range(max(o.times, o.most)):
         got = gbrain('get', s['page'], '--json')
         if got['exit'] != 0: return ('page_not_found' if 'page_not_found' in got['err'] + got['out'] else (got['err'] + got['out'])[-300:]), None
         want, has = text_of(s), json.loads(got['out'][got['out'].index('{'):got['out'].rindex('}') + 1]).get('compiled_truth')
-        # A header or a timeline is kept apart from the text, so such a page is only looked for.
-        return 'there', None if want.startswith('---') or 'imeline' in want or not isinstance(has, str) else has.strip() == want.strip()
+        return 'there', same_text(want, has)
     threads = [threading.Thread(target=person, args=(by,)) for by in [*(f'person {k + 1}' for k in range(o.people)), 'an agent']]; (home / PEOPLE).touch(); [t.start() for t in threads]
     back = gbrain('engine', 'back'); over.set(); (home / PEOPLE).unlink(); [t.join() for t in threads]
     save(next(numbers), 'an agent', late=True); agent.end()
@@ -108,6 +112,5 @@ for n in range(max(o.times, o.most)):
     for s in saves: s['left_in_rust_folder'] = any(f.endswith(s['page'] + '.md') for f in kept)
     if o.keep_listing: print(sorted(kept)[:40], [str(p.relative_to(home)) for p in (home / 'rust').iterdir()])
     shutil.rmtree(home, ignore_errors=True); server and sql(f'DROP DATABASE IF EXISTS "{base}" WITH (FORCE)')
-    lost = [s['page'] for s in saves if s['answer'] == 'acknowledged' and s['old_brain'] != 'there']; rounds.append({'round': n + 1, 'back': back, 'saves': saves, 'acknowledged_and_not_there': lost, 'engines': engines, 'held': let_go})
+    lost = [s['page'] for s in saves if s['answer'] == 'acknowledged' and s['old_brain'] != 'there']; rounds.append({'round': n + 1, 'back': back, 'saves': saves, 'acknowledged_and_not_there': lost, 'engines': engines, 'held': let_go}); keep()
     print(f"round {n + 1}: back exit {back['exit']} {back['began']}-{back['ended']}; {sum(s['answer'] == 'acknowledged' for s in saves)} of {len(saves)} acknowledged; acknowledged and not there: {lost}; engines that waited and got the brain, or were refused: {waited(rounds[-1])}", flush=True)
-Path(o.out).write_text(json.dumps({'old_brain': 'postgres' if server else 'pglite', 'version': (tree / 'VERSION').read_text().strip(), 'rounds': rounds}, indent=1) + '\n')

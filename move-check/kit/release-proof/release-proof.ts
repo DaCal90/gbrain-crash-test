@@ -5,11 +5,11 @@
 // Exit code 0: every stage was run and is right. 1: something is wrong, known or not. 2: usage. 3: blocked, nobody knows. 4: this gbrain says that it can't do it.
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { everyPage, killBelow, MANY, stopAll, type Agent, type Listed, type Reply, settle } from './agent.ts';
+import { everyFact, everyPage, killBelow, MANY, stopAll, type Agent, type Listed, type Reply, settle } from './agent.ts';
 import { Database, files, Gbrain, HEADER, run, type Kill, type Ran } from './gbrain.ts';
-import { EXIT, handedIn, historyOf, notChecked, oneSided, SCHEMA, unseen, verdictOf, type Finding, type Stage, type Subject } from './proof.ts';
+import { EXIT, handedIn, historyOf, notChecked, oneSided, openIn, SCHEMA, unseen, verdictOf, type Finding, type Stage, type Subject } from './proof.ts';
 import { cut, hide, line, note } from './text.ts';
 
 const HERE = import.meta.dir, FIXTURE = join(HERE, 'fixture'), sha = (data: string | Uint8Array) => new Bun.CryptoHasher('sha256').update(data).digest('hex'), shaOf = (file: string) => sha(readFileSync(file));
@@ -17,7 +17,7 @@ const HERE = import.meta.dir, FIXTURE = join(HERE, 'fixture'), sha = (data: stri
 const digest = (root: string, names: readonly string[]) => sha([...names].sort().map(name => `${shaOf(join(root, name))}  ${name}\n`).join(''));
 
 interface Step { op: 'save' | 'delete'; slug: string }
-export interface Plan { before: string; after: string; load: string[]; on_rust: Step[]; after_back: Step[]; files: Record<string, string> }
+export interface Plan { before: string; after: string; load: string[]; on_rust: Step[]; after_back: Step[]; files: Record<string, string>; /** A page whose second version leaves its log out, as an agent saves that writes only what is new: the lines that gbrain keeps then. Only for a save on the Rust engine. The old one refuses it. */ stays?: Record<string, string[]> }
 /** One thing that the company put right in a page between its two versions: `was` is a sentence of the file before, `is` of the file after. Said and put right as facts beside the page, each on one of the two engines. */
 export interface Correction { page: string; was: string; is: string; told: Side; corrected: Side }
 type Side = 'before' | 'on_rust'; type Old = 'pglite' | 'postgres';
@@ -70,15 +70,23 @@ export function marked(text: string): string {
 }
 /** The table of facts that gbrain writes into a page which has a timeline stands above that timeline, also without a move. Only rows are in it: a line of anything else there is a change. What the rows say is asked with recall. */
 const ABOVE = /\n## Facts[ \t]*\n\s*<!-+ gbrain:facts:begin -+>[ \t]*\n(?:[ \t]*(?:\|[^\n]*)?\n)*<!-+ gbrain:facts:end -+>[ \t]*\n\s*(?=##[ \t]+(?:timeline|history)\b|<!-- ?timeline ?-->|---[ \t]+timeline[ \t]+---[ \t]*\n|---[ \t]*\n\s*##[ \t]+(?:timeline|history)[ \t]*(?:\n|$))/i;
+/**
+ * gbrain draws its table of facts or takes anew when it answers an agent: an empty line above it, and dashes as wide as the column names, on both engines and also without a move. So a table that a person wrote with
+ * neither says the same. The text with those two things as the person writes them. A row, a cell, the names of the columns and everything outside of such a table stay as they are.
+ */
+const drawn = (text: string): string => text.replace(/(<!-+ gbrain:(facts|takes):begin -+>[ \t]*\n)((?:(?!<!-+ gbrain:\2:end)[^\n]*\n)*)/g, (_, mark: string, __: string, table: string) => mark + table.replace(/^[ \t]*\n(?=[ \t]*\|)/, '').replace(/^(\|[^\n]*\n)\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*(?=\n)/, (row: string, names: string) => `${names}${row.slice(names.length).trim().replace(/[ \t]*:?-{3,}:?[ \t]*/g, '---')}`));
 /** What is wrong with a page as gbrain gives it, held against the file. */
-export function compare(slug: string, file: string, shown: { content: string; tags: readonly string[] }): Finding[] {
-  const whole = unquoted(shown.content), asked = parted(file).body.trim(), given = parted(whole).body.trim(), parting = marked(asked), found: Finding[] = [];
+export function compare(slug: string, file: string, shown: { content: string; tags: readonly string[] }, stays: readonly string[] = []): Finding[] {
+  const whole = unquoted(shown.content), asked = drawn(parted(file).body.trim()), given = drawn(parted(whole).body.trim()), parting = marked(asked), found: Finding[] = [];
   const less = (text: string): string => { const one = MARK.test(text) ? given : given.replace(MARK, '$1'); return text.includes('gbrain:facts:') ? one : one.replace(ABOVE, '\n'); }, got = less(asked);
-  const is = (text: string, has = got): boolean => has === text || (has.startsWith(text) && OWN.test(has.slice(text.length)));
+  const is = (text: string, has = got): boolean => has === text || (has.startsWith(text) && (OWN.test(has.slice(text.length)) || (stays.length > 0 && OF_DAYS.test(has.slice(text.length).trimStart()))));
   if (!is(asked) && !is(timelineLast(asked)) && (parting === asked || !is(parting, less(parting)))) {
     let at = 0; while (at < asked.length && asked[at] === got[at]) at++;
     found.push({ kind: 'changed', name: slug, what: `its text differs from character ${at} on: ${JSON.stringify(cut(got.slice(at, at + 80), 80))} instead of ${JSON.stringify(cut(asked.slice(at, at + 80), 80))}` });
   }
+  // What gbrain keeps below the new text was looked at by its heading alone until here. Each line has to be there, in its order.
+  const lines = given.split('\n'); let from = 0; const gone = stays.filter(line => { const at = lines.indexOf(line, from); if (at >= 0) from = at + 1; return at < 0; });
+  if (gone.length) found.push({ kind: 'missing', name: slug, what: `${gone.length} of ${stays.length} lines of its log, which the new text left out and gbrain keeps: ${JSON.stringify(cut(gone[0]!, 80))}` });
   const { tags, ...rest } = header(file), told = header(whole);
   for (const [key, value] of Object.entries(rest)) if (!isSame(value, told[key])) found.push({ kind: 'header', name: slug, what: `${key} is ${cut(plain(told[key]), 80)} instead of ${cut(plain(value), 80)}` });
   const has = new Set(shown.tags.map(unquoted)), below = new Set(Array.isArray(told.tags) ? told.tags.map(String) : []), lost = (Array.isArray(tags) ? tags.map(String) : []).filter(tag => !has.has(tag));
@@ -105,7 +113,7 @@ const page = (text: string): any => { try { return JSON.parse(text.split(/\n(?=\
 
 /** One brain on its way over and back. */
 export class Way {
-  readonly brain: Gbrain; readonly expected = new Map<string, string>(); private readonly gone = new Set<string>();
+  readonly brain: Gbrain; readonly expected = new Map<string, string>(); private readonly gone = new Set<string>(); /** What a page has to have besides what was saved last: see Plan. */ private readonly stays = new Map<string, readonly string[]>();
   /** The facts that hold now, by page. */
   private readonly valid = new Map<string, Set<string>>();
   /** What the old brain's database was like before and after, when it is on a server: a copy each, as cpSync makes of a folder. */
@@ -143,7 +151,7 @@ export class Way {
   private async save(agent: Agent, side: 'before' | 'after', slug: string): Promise<void> {
     const text = this.text(side, slug), read = async (more: object = {}) => { const { ok, text: now } = await agent.call('get_page', { slug, ...more }); return ok ? { expected_revision: page(now).revision as string } : {}; }, put = (more: object) => settle(agent, 'put_page', { slug, content: text, ...more });
     let reply = await put(this.expected.has(slug) ? await read() : {}); if (!reply.ok && this.gone.has(slug) && reply.text.includes('revision_required')) reply = await put(await read({ include_deleted: true }));
-    Way.done(reply, `saving ${slug}`); this.expected.set(slug, text); this.gone.delete(slug);
+    Way.done(reply, `saving ${slug}`); this.expected.set(slug, text); this.gone.delete(slug); this.stays.set(slug, side === 'after' ? this.plan.stays?.[slug] ?? [] : []);
   }
   async load(): Promise<Done> { await this.with(async agent => { for (const slug of this.plan.load) await this.save(agent, 'before', slug); }); return this.look(this.old); }
   /** The facts that are said, and those that are put right, while the brain is on this engine. Then every page is asked which of its facts hold. */
@@ -159,7 +167,10 @@ export class Way {
     });
     const seen = await this.hold(side === 'before' ? this.old : 'rust-next'); return { ...seen, evidence: { told, corrected, ...seen.evidence } };
   }
-  private async facts(agent: Agent, entity: string): Promise<Map<string, string>> { const { ok, text } = await agent.call('recall', { entity, limit: 100 }); if (!ok) throw new Ended('blocked', `recall of ${entity}: ${cut(text, 300)}`); return new Map((page(text).facts as { id: number | string; fact: string }[]).map(({ id, fact }) => [unquoted(fact), String(id)])); }
+  private async facts(agent: Agent, entity: string): Promise<Map<string, string>> {
+    const ask = async (args: object): Promise<string> => { const { ok, text } = await agent.call('recall', args); if (!ok) throw new Ended('blocked', `recall of ${entity}: ${cut(text, 300)}`); page(text); return text; };
+    try { return new Map((await everyFact<{ id: number | string; fact: string }>(ask, entity)).map(({ id, fact }) => [unquoted(fact), String(id)])); } catch (error) { throw error instanceof Ended ? error : new Ended('blocked', cut(String((error as Error).message ?? error), 300)); }
+  }
   /** Which facts hold, as an agent is told them. Which fact took whose place isn't in an answer: a check of the rows says that. */
   async hold(engine: Old | 'rust-next'): Promise<Done> {
     this.on(engine); const findings: Finding[] = []; let same = 0;
@@ -193,7 +204,7 @@ export class Way {
         const during = this.others.get(slug), gone = during ? 'lost_write' : 'missing', told = during ? `gbrain acknowledged it while ${during} ran, and ` : ''; if (!listed.has(slug)) findings.push({ kind: gone, name: slug, what: `${told}list_pages doesn't have it` });
         const { ok, text } = await agent.call('get_page', { slug, include_content: true });
         if (!ok) { if (/engine_capability_missing/.test(text)) unreadable.push({ kind: 'unreadable', name: slug, what: cut(text, 300) }); else if (!during || listed.has(slug)) findings.push({ kind: gone, name: slug, what: `${told}get_page: ${cut(text, 200)}` }); continue; }
-        const { content, tags } = page(text), wrong = compare(slug, file, { content: String(content ?? ''), tags: Array.isArray(tags) ? tags : [] }); if (wrong.length) findings.push(...wrong); else same++;
+        const { content, tags } = page(text), wrong = compare(slug, file, { content: String(content ?? ''), tags: Array.isArray(tags) ? tags : [] }, this.stays.get(slug)); if (wrong.length) findings.push(...wrong); else same++;
       }
       for (const slug of this.gone) { const { ok, text } = await agent.call('get_page', { slug }); if (ok && !page(text).deleted_at) findings.push({ kind: 'back_again', name: slug, what: 'it was deleted, and get_page gives it' }); }
     });
@@ -337,6 +348,8 @@ if (import.meta.main) {
   if (!/^\d$/.test(o['others-save'])) stop('--others-save is a number of rounds, 1 to 9'); const rounds = Number(o['others-save']);
   const server = o['postgres-env'] === undefined ? undefined : process.env[o['postgres-env']]; if (o['postgres-env'] !== undefined && !server) stop(`${o['postgres-env']} is empty`); if (server) hide(server);
   const said = o.corrections ? (JSON.parse(readFileSync(join(FIXTURE, 'corrections.json'), 'utf8')) as { facts: Correction[] }).facts : [], corrections = said.filter(({ page }) => plan.load.includes(page)), databases: Database[] = [], another = (): Database => { const one = new Database(server!); databases.push(one); return one; };
+  // What each check writes stays beside the report. So it is there when somebody stops or kills this, and whoever reads the report later can open it.
+  const kept = o.report ? `${resolve(o.report)}.checks` : undefined; for (const one of [o.report, kept]) if (one && existsSync(one)) stop(`${one} is there already`);
   const root = mkdtempSync(join(tmpdir(), 'release-proof-')), states = o.states ? resolve(o.states) : checks.length || o.still ? join(root, 'states') : undefined, ways = new Map<string, Way>(), stages: Stage[] = [], began = performance.now(); let stopped = false, ended = false;
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => { if (!stopped) { stopped = true; stopAll(); } }); // A second signal must not end, or kill, what deletes the databases.
   /** One stage. Once one has ended a way, the others on it aren't run: what they would find is about something else. */
@@ -368,7 +381,8 @@ if (import.meta.main) {
     return { evidence: { engine_tied_by: /^[0-9a-f]{12,40}$/.test(version.commit) ? 'commit' : 'the release number alone: the program doesn\'t know its commit' } };
   });
   const hand = (all: readonly Stage[]) => { for (const one of all) { stages.push(one); console.error(`${one.status.padEnd(11)} ${one.stage}${one.why ? `: ${one.why}` : ''}`); for (const { kind, name, what } of one.findings ?? []) console.error(`              ${kind}: ${name}: ${what}`); } };
-  const from = (name: string, file: string, more: object): Stage[] => handedIn(name, readFileSync(file, 'utf8'), subject as Subject).map(one => ({ ...one, evidence: { ...one.evidence, ...more, sha256: shaOf(file) } }));
+  let nth = 0; const unseenBy: string[] = [];
+  const from = (name: string, file: string, more: object): Stage[] => { const text = readFileSync(file, 'utf8'); unseenBy.push(...openIn(name, text, subject as Subject)); return handedIn(name, text, subject as Subject).map(one => ({ ...one, evidence: { ...one.evidence, ...more, sha256: shaOf(file) } })); };
   const untold = ended;
   /** What can't be dropped is named, so that somebody can do it. */
   const clear = async () => { for (const one of databases.splice(0)) await one.drop().catch(error => { console.error((error as Error).message); }); };
@@ -417,20 +431,20 @@ if (import.meta.main) {
       return { ...historyOf([...said.new.map((one: any) => fault(one)), ...said.known.map((one: any) => fault(one, true))], said), evidence: { runs: said.runs, acknowledged: said.acknowledged, counts: said.counts, known_not_seen: said.known_not_seen, refused: said.refused, held: said.held, not_checked: said.not_checked } };
     });
     // Its checks at once, and then its folders and databases go: two old brains with all their moments don't have to fit on the disk together.
-    for (const rests of o.still ? [false, true] : [false]) for (const [i, [asked, command]] of checks.entries()) {
+    for (const rests of o.still ? [false, true] : [false]) for (const [asked, command] of checks) {
       const [, name = asked, only] = asked.match(/^(.+)@(pglite|postgres)$/) ?? []; if (only && only !== old) continue;
       const of = `${titleOf(old)}${rests ? STILL : ''}`, folder = folderOf(old, rests)!, rehearsal = `this-run${both ? `-${old}` : ''}${rests ? '-still' : ''}`;
       if (stopped) break; if (!subject.revision || !existsSync(join(folder, 'returned'))) { hand([{ stage: `${of}${name}`, status: 'not_run', why: 'the brain never came back' }]); continue; }
-      const file = join(root, `stages-${rehearsal}-${i}.json`), copies = ways.get(of)!.copies, seen = await run(['bash', '-c', command], { ...process.env as Record<string, string>, PROOF_STATES: folder, PROOF_CHECKOUT: checkout, PROOF_ENGINE: program, PROOF_REVISION: subject.revision, PROOF_STAGES: file, PROOF_REHEARSAL: rehearsal, PROOF_OLD_BRAIN: old,
+      const file = join(kept ?? root, `${++nth}-${encodeURIComponent(`${of}${name}`)}.json`); mkdirSync(dirname(file), { recursive: true }); const copies = ways.get(of)!.copies, seen = await run(['bash', '-c', command], { ...process.env as Record<string, string>, PROOF_STATES: folder, PROOF_CHECKOUT: checkout, PROOF_ENGINE: program, PROOF_REVISION: subject.revision, PROOF_STAGES: file, PROOF_REHEARSAL: rehearsal, PROOF_OLD_BRAIN: old,
         ...(corrections.length ? { PROOF_CORRECTIONS: resolve(FIXTURE, 'corrections.json') } : {}), ...(old === 'postgres' ? { PROOF_POSTGRES_BEFORE: copies.get('before')!.url, PROOF_POSTGRES_RETURNED: copies.get('returned')!.url } : {}) }, process.cwd(), undefined, MANY);
-      hand(existsSync(file) ? from(`${of}${name}`, file, { rehearsal: rests ? 'the same brain, and nobody saved' : 'this one', exit: seen.code }) : [{ stage: `${of}${name}`, status: 'blocked', why: `it ended with ${seen.code} and wrote no stages: ${cut(seen.out, -400)}` }]);
+      hand(existsSync(file) ? from(`${of}${name}`, file, { rehearsal: rests ? 'the same brain, and nobody saved' : 'this one', exit: seen.code, ...(kept ? { stages_file: relative(dirname(kept), file) } : {}) }) : [{ stage: `${of}${name}`, status: 'blocked', why: `it ended with ${seen.code} and wrote no stages: ${cut(seen.out, -400)}` }]);
     }
     await clear(); killBelow(join(root, old)); rmSync(join(root, old), GONE); if (!o.states && states) rmSync(folderOf(old)!, GONE);
   }
   for (const [name, file] of given) hand(!subject.revision ? [{ stage: name, status: 'not_run', why: 'nobody knows what this run tests' }] : !existsSync(file) ? [{ stage: name, status: 'blocked', why: 'there is no such file' }] : from(name, file, { rehearsal: 'another one, of the same revision and engine program', handed_in: basename(file) }));
   const notShown = o['not-shown'].split(',').map(one => one.trim()).filter(Boolean); for (const old of olds) { const rows = unseen(both ? stages.filter(({ stage }) => !stage.startsWith(TITLES[old === 'pglite' ? 'postgres' : 'pglite'])) : stages, notShown); if (rows) hand([{ ...rows, stage: `${titleOf(old)}${rows.stage}` }]); }
   rmSync(root, { recursive: true, force: true }); if (stopped) process.exit(130);
-  const verdict = verdictOf(stages), left = stages.flatMap(({ evidence }) => (evidence?.left_out as { kind: string; rows: number }[] | undefined) ?? []), result = { schema: SCHEMA, verdict, exit: EXIT[verdict], subject, left_out: [...new Map(left.map(one => [one.kind, one])).values()], ...(o.break ? { broken_on_purpose: o.break } : {}), stages, not_checked: notChecked(checks.map(([name]) => name), server !== undefined, rounds > 0), seconds: Math.round((performance.now() - began) / 1_000) };
+  const verdict = verdictOf(stages), left = stages.flatMap(({ evidence }) => (evidence?.left_out as { kind: string; rows: number }[] | undefined) ?? []), result = { schema: SCHEMA, verdict, exit: EXIT[verdict], subject, left_out: [...new Map(left.map(one => [one.kind, one])).values()], ...(o.break ? { broken_on_purpose: o.break } : {}), stages, not_checked: [...notChecked(checks.map(([name]) => name), server !== undefined, rounds > 0), ...unseenBy], seconds: Math.round((performance.now() - began) / 1_000) };
   if (both) { const alone = oneSided(stages, Object.values(TITLES)); Object.assign(result, { on_one_side_only: alone }); for (const { stage, kind, name } of alone) console.error(`only here   ${stage}: ${kind}: ${name}`); }
   console.log(JSON.stringify(result)); if (o.report) { mkdirSync(resolve(o.report, '..'), { recursive: true }); writeFileSync(o.report, `${JSON.stringify(result, null, 1)}\n`, { flag: 'wx' }); }
   console.error(`${verdict}: ${stages.filter(({ status }) => status === 'verified').length} of ${stages.length} stages are right${left.length ? `, and ${result.left_out.map(({ kind, rows }) => `${kind} (${rows})`).join(', ')} stayed behind, as asked` : ''}`); process.exit(EXIT[verdict]);

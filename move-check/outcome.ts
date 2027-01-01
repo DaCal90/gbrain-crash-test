@@ -45,7 +45,7 @@ export const RULES: readonly Rule[] = [
   { key: 'also: rows that never moved', harm: 'Rows that stayed in the old brain changed during the way back', fix: 'See which kind of row it names, and whether the way back has to touch it', where: [], rows: ['return: tables.left_in_the_old_brain'] },
 ];
 /** What somebody loses when nobody made an answer for it yet. Any of these comes before a fault that only dates or marks something wrong. */
-const LOSS = new Set(['lost_write', 'missing', 'changed', 'wrong_read', 'late_write', 'back_again', 'not_recovered']);
+const LOSS = new Set(['lost_write', 'lost_on_the_way', 'missing', 'changed', 'wrong_read', 'late_write', 'back_again', 'not_recovered']);
 
 /**
  * Which findings an answer is about, by its key. Every other finding in the same stage is said by itself: `the same on the Rust engine` fails for the tags today, and a page that is gone there tomorrow,
@@ -53,7 +53,7 @@ const LOSS = new Set(['lost_write', 'missing', 'changed', 'wrong_read', 'late_wr
  */
 const lostLink = ({ kind, name }: Finding) => kind === 'link_lost' || (kind === 'lost' && name.includes('succession')), told = ({ kind }: Finding) => kind === 'told_otherwise';
 const ABOUT: Readonly<Record<string, (one: Finding, stage: string) => boolean>> = {
-  acknowledged_saves_missing: ({ kind }, stage) => kind === 'lost_write' && stage.startsWith('saves: '), repeats: (_, stage) => stage.startsWith('again: a call sent again'), nights: lostLink, superseded_by: lostLink, 'told: dates': told, 'told: dates after the way back': told, 'told: tags': told, 'told: replaced_facts': told, 'told: guesses': told,
+  acknowledged_saves_missing: ({ kind }, stage) => kind === 'lost_write' && stage.startsWith('saves: '), repeats: ({ kind }, stage) => kind !== 'lost_on_the_way' && stage.startsWith('again: a call sent again'), nights: lostLink, superseded_by: lostLink, 'told: dates': told, 'told: dates after the way back': told, 'told: tags': told, 'told: replaced_facts': told, 'told: guesses': told,
   ...Object.fromEntries(['facts', 'dates', 'links', 'tags', 'replacements', 'late links', 'private marks', 'arrivals'].map(subject => [`asked: ${subject}`, (one: Finding, stage: string) => told(one) && stage.startsWith(`compare: ${subject} `)])),
   'also: tags after the way back': ({ kind }, stage) => kind === 'tags' && /after (?:the way back|that work)$/.test(stage),
   tags: ({ kind, name }, stage) => (kind === 'tags' && !/after (?:the way back|that work)$/.test(stage)) || (kind === 'wrong_read' && name.startsWith('tag on ')), accented_names: ({ kind, name }) => kind === 'wrong_read' && name.includes('renée'),

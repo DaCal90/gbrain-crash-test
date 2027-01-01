@@ -142,6 +142,10 @@ def in_a_source(page, day, source, summary):
     """Whether a paragraph of the page has this dated source, and besides its sources says just this sentence: that's how the old engine reads such an entry."""
     bare = lambda text: re.sub(r'[*_`\s]+', ' ', CITED.sub(' ', text)).strip()
     return any(bare(part) == bare(summary) and any(re.search(rf'(?:^|;)\s*{re.escape(source)}\s*,\s*{re.escape(day)}\s*(?:;|$)', named) for named in CITED.findall(part)) for part in re.split(r'\n\s*\n', f"{page.get('compiled_truth') or ''}\n\n{page.get('timeline') or ''}"))
+def two_lines(page, day, source, summary):
+    """Whether the timeline of a page has exactly two lines with this day, source and sentence, and they differ in white space alone."""
+    one = lambda text: re.sub(r'\s+', ' ', text).strip(); lines = [line for line in (page.get('timeline') or '').split('\n') if day in line and source in line and one(line).endswith(one(summary))]
+    return len(lines) == 2 and lines[0] != lines[1] and one(lines[0]) == one(lines[1])
 FENCE = re.compile(r'<!-+ gbrain:facts:begin -+>.*?<!-+ gbrain:facts:end -+>', re.S)
 def cells(line): return [c.strip() for c in re.split(r'(?<!\\)\|', line.strip())[1:-1]] if line.strip().startswith('|') else None
 def fence_rows(text):
@@ -596,7 +600,7 @@ def back(ev, r):
     ways = {'timeline_entries': ('timeline_entry', lambda e: (str(e.get('date')), blank(e.get('source')), blank(e.get('summary')), blank(e.get('detail'))), lambda e: e), 'takes': ('take', lambda e: (blank(e.get('claim')), blank(e.get('kind')), blank(e.get('holder')), bool(e.get('active')), single(e.get('weight')), str(moment(e.get('since'))), str(moment(e.get('until')))), lambda e: {**e, 'since': e.get('since_date'), 'until': e.get('until_date')}),
         'links': ('link', lambda e: (e['name'], blank(e.get('kind')), blank(e.get('source'))), lambda e: mine_of(R, e))}
     for table, (kind, there, mine) in ways.items():
-        t = r.tally(S, f'{table}.rows', 'every row on every page that the engine has, by what it says and its dates'); a, b = collections.Counter(), collections.Counter(); fields_of = {}
+        t = r.tally(S, f'{table}.rows', 'every row on every page that the engine has, by what it says and its dates'); of = lambda at: f"{table} {'from' if table == 'links' else 'of'} {'' if at[0] in (None, 'default') else r.show(at[0])+':'}{r.show(at[1])}" if at else table; a, b = collections.Counter(), collections.Counter(); fields_of = {}
         for key, page, e in W.each(kind):
             if table == 'links':
                 if not e.get('to'):
@@ -643,16 +647,16 @@ def back(ev, r):
             if later: t.explained['a link to a page that came after it waits in wanted_links until the next gbrain dream, as it does on the old engine without a move'] += len(later)
             for at, row in sorted((b - a).keys() - late - kept - typed - heard - fielded, key=str):
                 if (at, row[:2]) in more: continue
-                if a[at, row]: t.fail(table, 'row', 'once', row, 'twice')   # found the same way as the one that is there: no old brain writes that row again by itself
-                else: t.unknown(table, 'row', 'once', row, 'the_same_connection_is_there_once_more')
+                if a[at, row]: t.fail(of(at), 'row', 'once', row, 'twice')   # found the same way as the one that is there: no old brain writes that row again by itself
+                else: t.unknown(of(at), 'row', 'once', row, 'the_same_connection_is_there_once_more')
             for at, row in sorted((a - b).keys() - dropped - mentioned - turned - later, key=str):
-                if (at, row[:2]) not in lost: t.unknown(table, 'row', row, 'found in another way', 'recorded_otherwise')
+                if (at, row[:2]) not in lost: t.unknown(of(at), 'row', row, 'found in another way', 'recorded_otherwise')
             waits = {(slug(R, e['origin_page_id']), ((e.get('target_source_id'), e.get('target_ref')), blank(e.get('link_type')))) for _, _, e in R.each('wanted_links')} & lost
             # Not so when the page that it leads to was made on the engine before this one was last saved there: saved in that order, a brain that never moved has the link at once. The way back saves the pages from before
             # the move first, so the link waits for its page here. The engine counts in whole seconds: within the same one nobody knows which save came first, and the link counts as explained.
             known_ = {(x['source_id'], x['slug']) for _, _, x in B.each('pages')}; of_page = lambda name, key: moment(((name in current and W.get('page', current[name])) or {}).get(key))
             first = {x for x in waits if x[1][0] not in known_ and (made := of_page(x[1][0], 'created_at')) and (saved := of_page(x[0], 'updated_at')) and made < saved}
-            for _, row in sorted(first, key=str): t.fail(table, 'row', row, 'waits for the next gbrain dream', 'until_dream')
+            for at, row in sorted(first, key=str): t.fail(of(at), 'row', row, 'waits for the next gbrain dream', 'until_dream')
             lost -= waits
             if waits - first: t.explained['a link to a page that came after it waits in wanted_links until the next gbrain dream, as it does on the old engine without a move'] += len(waits - first)
             # The way back saves the pages first and deletes the others afterwards. So a link to a page that had been deleted on the engine before this one was saved there finds that page once more, and stays with it:
@@ -660,7 +664,7 @@ def back(ev, r):
             parted = {x for x in more if is_deleted(x[1][0]) and (x[0], blank(x[1][0][1]), x[1][1]) in wanted[0]}; more -= parted
             if parted: t.explained['a link to a page that was deleted on the engine. It stays with the deleted page here, as in a brain that never moved when that page is deleted after the link was saved'] += len(parted)
             was = {(slug(B, page), row[:2]) for _, page, e in B.each('links') for row in [there(mine_of(B, e))]}; again = more & was; more -= again   # it was there before the move, went on the engine, and is there again
-            for _, row in sorted(again, key=str): t.fail(table, 'row', 'missing', row, 'back_again')
+            for at, row in sorted(again, key=str): t.fail(of(at), 'row', 'missing', row, 'back_again')
             spoken = more & {(slug(R, page), there(mine(e))[:2]) for _, page, e in R.each(table) if spoke(e)}; more -= spoken
             if spoken: t.explained[SPOKE] += len(spoken)
             bare = more & {(slug(R, page), there(mine(e))[:2]) for _, page, e in R.each(table) if unbracketed(e)}; more -= bare
@@ -668,11 +672,14 @@ def back(ev, r):
             a, b = (collections.Counter(x) for x in (lost, more))
         if table == 'timeline_entries':   # `[Source: who, 2026-03-01]` in the text: the old engine makes an entry of it, and the Rust engine doesn't. So the entry comes with the way back, and one whose sentence went on the engine goes with it.
             cited = {x for x in a.keys() | b.keys() if x[1][3] == f'Source: {x[1][1]}' and x[0] in here}; says = {x for x in cited if in_a_source(here[x[0]][1], *x[1][:3])}; at_last = {x for x in b - a if x in says and (a[x], b[x]) == (0, 1)}; at_first = {x for x in a - b if x in cited - says and (a[x], b[x]) == (1, 0)}
-            for _, row in sorted(at_last, key=str): t.fail(table, 'row', 'missing', row, 'a_dated_source_that_the_engine_did_not_read')
-            for _, row in sorted(at_first, key=str): t.fail(table, 'row', row, 'missing', 'of_a_sentence_that_went_on_the_engine')
+            for at, row in sorted(at_last, key=str): t.fail(of(at), 'row', 'missing', row, 'a_dated_source_that_the_engine_did_not_read')
+            for at, row in sorted(at_first, key=str): t.fail(of(at), 'row', row, 'missing', 'of_a_sentence_that_went_on_the_engine')
             a, b = (collections.Counter({x: n for x, n in all_.items() if x not in at_last | at_first}) for all_ in (a, b))
-        for (_, row), n in (a - b).items(): t.fail(table, 'row', row, 'missing', 'missing')
-        for (_, row), n in (b - a).items(): t.fail(table, 'row', 'missing', row, 'extra')
+            # Two lines of one day that differ in white space alone are one entry for the old engine, also without a move, and the Rust engine has that entry twice. Only where both lines are still in the page.
+            as_one = {x for x in a - b if (a[x], b[x]) == (2, 1) and x[0] in here and two_lines(here[x[0]][1], *x[1][:3])}; a.subtract(as_one)
+            if as_one: t.explained['an entry whose line is in the page twice, with other white space. The old brain has one row for both, as in a brain that never moved'] += len(as_one)
+        for (at, row), n in (a - b).items(): t.fail(of(at), 'row', row, 'missing', 'missing')
+        for (at, row), n in (b - a).items(): t.fail(of(at), 'row', 'missing', row, 'extra')
         if former[table] and table == 'links': t.explained['a link of a deleted page whose name another has. The old brain has one row for both, and the links in it are those of the page that is there'] += former[table]
         elif former[table]: t.unknown(table, 'row', former[table], 'missing', 'of_a_deleted_page_whose_name_another_has')
         t.done('The same.', 'Rows are missing, extra or different.')

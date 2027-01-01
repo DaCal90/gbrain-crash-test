@@ -41,6 +41,12 @@ export function handedIn(name: string, text: string, subject: Subject): Stage[] 
   return all.stages.map(one => ({ ...one, stage: `${name}: ${one.stage}`, ...(one.status === 'verified' && one.findings?.length ? { status: 'failed' as const, why: 'it calls itself verified and has findings' } : {}) }));
 }
 
+/** What another check says itself that it didn't look at or couldn't tell (`not_checked`), under its name. Of another program it says nothing about this one. */
+export function openIn(name: string, text: string, subject: Subject): string[] {
+  if (handedIn(name, text, subject).every(({ stage }) => stage === name)) return [];
+  const { not_checked } = JSON.parse(text) as { not_checked?: unknown }; return Array.isArray(not_checked) ? not_checked.filter((one): one is string => typeof one === 'string').map(one => `${name}: ${one}`) : [];
+}
+
 /** The case there-and-back, as a stage. A request that gbrain refuses by name was never acknowledged, so nothing is lost. It is something that this gbrain can't do all the same, and it is named. `said`: what release-check.ts printed, or the evidence of a recorded stage. */
 export function historyOf(found: readonly Finding[], said: { verdict?: string; runs?: number; acknowledged?: number; refused?: readonly { op: string; name: string; why: string }[] }): Pick<Stage, 'status' | 'why'> & { findings: Finding[] } {
   const refused = (said.refused ?? []).map(({ op, name, why }): Finding => ({ kind: 'refused', name, what: `${op}: ${why}` })), findings = [...found.filter(({ kind }) => kind !== 'refused'), ...refused], kinds = new Set(findings.map(({ kind }) => kind));

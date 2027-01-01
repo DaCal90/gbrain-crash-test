@@ -13,11 +13,13 @@ JSON, one object:
 - Another revision or another engine program than the run's makes the whole file one `blocked` stage. Measurements of two programs are never one proof.
 - `verified` with findings counts as `failed`.
 - A check of rows also gives `evidence.checks`, `{"facts.succession": "pass | fail | unknown | empty"}`, and `evidence.shows_nothing_about`, the empty ones. Its stage name ends with `, move` or `, return`. What is empty in every evidence of a run becomes one `blocked` stage.
+- A check may also say what it never looks at, as a list of sentences: `"not_checked": ["..."]`. The run's own `not_checked` repeats them under the name of the check. They decide nothing. What it should have looked at and couldn't, such as a save that nobody read, is a `blocked` stage.
 - The run as a whole is the worst of all stages: failed (exit 1), blocked (3), unsupported (4), verified (0). 2 is a wrong command line. `verified` with a stage that wasn't run is `blocked`.
 
 Two ways in:
 
 - `--check NAME=COMMAND` runs COMMAND once the brain is back, on the brain of that very run. `PROOF_STATES`, `PROOF_CHECKOUT`, `PROOF_ENGINE` and `PROOF_REVISION` are in its environment. It writes the JSON above to the file `PROOF_STAGES`. Its exit code decides nothing. Without that file the stage is `blocked`.
+  A check that takes long can write the file again and again while it works, each time whole, under another name first and then renamed. With `--report FILE` it stays in `FILE.checks/`, and each of its stages names it in `evidence.stages_file`. So what it had found is still there when somebody stops or kills the run: move-check.ts says it, and names what the check hadn't got to.
   With `--postgres-env`, `PROOF_POSTGRES_BEFORE` and `PROOF_POSTGRES_RETURNED` are the addresses of two copies of the old brain's database, one made right before `gbrain engine move` and one right after `gbrain engine back`. They are deleted when all checks are done.
   `PROOF_REHEARSAL` is `this-run`, or `this-run-still` for the same brain over and back once more without a save (`--still`): each check runs once for each. `PROOF_CORRECTIONS` is the file with the facts that were said and put right (`--corrections`).
   `PROOF_OLD_BRAIN` is `pglite` or `postgres`. With `--old-brain both` each check runs once for each of the two, and `PROOF_REHEARSAL` is `this-run-pglite`, `this-run-postgres`, and the same with `-still`. `--check NAME@postgres=COMMAND` runs for that old brain alone.
