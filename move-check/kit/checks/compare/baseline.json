@@ -1,0 +1,86 @@
+{
+ "revision": "704defb4e902dd542ae68072a87d173e48e03427",
+ "what": "Which answers were otherwise on this older commit of GBrain, for each database, as \"case: moment\". An answer that is otherwise and not in this list is new.",
+ "databases": {
+  "pglite": {
+   "facts": [
+    "named by mistake, for a fact about something else: after gbrain dream",
+    "named by mistake, for a fact about something else: on Rust, after some work",
+    "struck out by hand once and saved again: after gbrain dream",
+    "struck out by hand once and saved again: on Rust, after some work"
+   ],
+   "dates": [],
+   "links": [
+    "on a page that an agent saved, taken out on Rust: after gbrain dream",
+    "the words around it, nobody touches the page: on Rust, right after the move"
+   ],
+   "tags": [
+    "of a page that is closed on Rust only: on Rust, right after the move",
+    "that look like something else: on Rust, right after the move",
+    "list --tag \"2026\": on Rust, right after the move",
+    "list --tag \"007\": on Rust, right after the move",
+    "list --tag \"true\": on Rust, right after the move",
+    "list --tag \"été\": on Rust, right after the move",
+    "list --tag \"C++\": on Rust, right after the move",
+    "list --tag \"red, blue\": on Rust, right after the move",
+    "list --tag \"it's\": on Rust, right after the move",
+    "from the header, nobody touches the page: on Rust, right after the move",
+    "from the header, another line changes on Rust: on Rust, right after the move",
+    "one is taken out on Rust: on Rust, right after the move",
+    "added by command, and one taken away by command before the move: on Rust, right after the move",
+    "list --tag spring: on Rust, right after the move",
+    "list --tag \"long tail\": on Rust, right after the move"
+   ],
+   "replacements": [
+    "one before the move and one on Rust: after the way back"
+   ],
+   "late links": [
+    "to a page that was made later, before the move: on Rust, after some work",
+    "to a page that was made later, after the move: on Rust, after some work"
+   ],
+   "private marks": [
+    "a page made from one that its owner marked: on Rust, right after the move"
+   ]
+  },
+  "postgres": {
+   "facts": [
+    "named by mistake, for a fact about something else: after gbrain dream",
+    "named by mistake, for a fact about something else: on Rust, after some work",
+    "struck out by hand once and saved again: after gbrain dream",
+    "struck out by hand once and saved again: on Rust, after some work"
+   ],
+   "dates": [],
+   "links": [
+    "on a page that an agent saved, taken out on Rust: after gbrain dream",
+    "the words around it, nobody touches the page: on Rust, right after the move"
+   ],
+   "tags": [
+    "of a page that is closed on Rust only: on Rust, right after the move",
+    "that look like something else: on Rust, right after the move",
+    "list --tag \"2026\": on Rust, right after the move",
+    "list --tag \"007\": on Rust, right after the move",
+    "list --tag \"true\": on Rust, right after the move",
+    "list --tag \"été\": on Rust, right after the move",
+    "list --tag \"C++\": on Rust, right after the move",
+    "list --tag \"red, blue\": on Rust, right after the move",
+    "list --tag \"it's\": on Rust, right after the move",
+    "from the header, nobody touches the page: on Rust, right after the move",
+    "from the header, another line changes on Rust: on Rust, right after the move",
+    "one is taken out on Rust: on Rust, right after the move",
+    "added by command, and one taken away by command before the move: on Rust, right after the move",
+    "list --tag spring: on Rust, right after the move",
+    "list --tag \"long tail\": on Rust, right after the move"
+   ],
+   "replacements": [
+    "one before the move and one on Rust: after the way back"
+   ],
+   "late links": [
+    "to a page that was made later, before the move: on Rust, after some work",
+    "to a page that was made later, after the move: on Rust, after some work"
+   ],
+   "private marks": [
+    "a page made from one that its owner marked: on Rust, right after the move"
+   ]
+  }
+ }
+}

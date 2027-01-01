@@ -1,0 +1,17 @@
+{
+ "schema": "gbrain-release-proof/1",
+ "subject": {
+  "revision": "7424fa9c51e296089b14cbe00667db8b38a56114",
+  "engine_sha256": "cb1f5e6fc349487b411fad884927ac51b4a38140a1c53b4d7e140a49f88998d5"
+ },
+ "stages": [
+  {
+   "stage": "saves",
+   "status": "not_run",
+   "why": "a cut recording: --replay judges it",
+   "evidence": {
+    "recording_sha256": "8b51c7986531c6a776f0459d728a042fd085bf4d8688107217bd1f63499fe78b"
+   }
+  }
+ ]
+}

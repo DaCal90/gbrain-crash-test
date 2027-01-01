@@ -1,0 +1,58 @@
+{
+ "old_brain": "pglite",
+ "version": "0.60.896.0",
+ "cut_from": {
+  "recording_sha256": "251bf8a001e61f120fd6bc6c59ce6d49dcaaf59ab6627908f8c565520e993c58",
+  "rounds": 4,
+  "saves": 42
+ },
+ "rounds": [
+  {
+   "round": 1,
+   "back": {
+    "began": 0.003,
+    "ended": 5.796,
+    "exit": 0,
+    "out": "Everything that was saved on the Rust engine is in this brain, and it is in use again.\nRestart every gbrain serve and every agent. gbrain embed --stale makes the changed pages findable by meaning.\n"
+   },
+   "saves": [
+    {
+     "page": "guides/during-7",
+     "by": "person 1",
+     "began": 1.75,
+     "ended": 5.876,
+     "exit": 0,
+     "out": "{\n  \"noop\": false,\n  \"persistence\": {\n    \"file_written\": true,\n    \"git_reason\": \"It's saved on this machine and goes into Git within seconds.\",\n    \"git_state\": \"queued\",\n    \"mode\": \"filesystem\"\n  },\n  \"request_id\": \"e8d580d4-7739-4b63-a5a8-1e0983801678\",\n  \"revision\": \"bd8c41e55cd49b25d7571f051c7f5dbdfc174a3131f3b807897c35ae36849930\",\n  \"slug\": \"guides/during-7\",\n  \"source_id\": \"default\",\n  \"state\": \"committed\",\n  \"status\": \"created_or_updated\",\n  \"visibility\": \"world\"\n}\n",
+     "err": "",
+     "answer": "acknowledged",
+     "old_brain": "page_not_found",
+     "same_text": null,
+     "left_in_rust_folder": true
+    }
+   ],
+   "engines": [
+    {
+     "command": "serve",
+     "began": -0.12,
+     "ended": 14.758,
+     "exit": 0,
+     "said": ""
+    },
+    {
+     "command": "serve",
+     "began": 0.092,
+     "ended": 0.095,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. Use that one\"}}\n"
+    },
+    {
+     "command": "serve",
+     "began": 0.108,
+     "ended": 0.111,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. Use that one\"}}\n"
+    }
+   ]
+  }
+ ]
+}

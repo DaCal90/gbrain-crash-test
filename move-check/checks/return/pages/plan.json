@@ -1,0 +1,43 @@
+{
+ "about": "Made up for this check. Nobody and nothing in these notes is real.",
+ "before": "before",
+ "after": "after",
+ "load": [
+  "notes/boat-club-rules",
+  "notes/bread-with-seeds",
+  "notes/winter-garden",
+  "notes/choir-rehearsals",
+  "notes/la-gita-al-lago",
+  "notes/word-list",
+  "notes/script-for-the-lamp",
+  "notes/old-bus-timetable"
+ ],
+ "on_rust": [
+  {
+   "op": "save",
+   "slug": "notes/boat-club-rules"
+  },
+  {
+   "op": "save",
+   "slug": "notes/bread-with-seeds"
+  },
+  {
+   "op": "save",
+   "slug": "notes/la-gita-al-lago"
+  },
+  {
+   "op": "save",
+   "slug": "notes/spare-parts"
+  },
+  {
+   "op": "save",
+   "slug": "notes/who-feeds-the-cat"
+  },
+  {
+   "op": "delete",
+   "slug": "notes/old-bus-timetable"
+  }
+ ],
+ "after_back": [],
+ "files": {}
+}

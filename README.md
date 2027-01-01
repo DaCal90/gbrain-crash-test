@@ -1,5 +1,12 @@
 # gbrain-crash-test
 
+This repository has two tools for people who release [gbrain](https://github.com/garrytan/gbrain):
+
+- **[move-check](move-check/README.md)**, one command before a release: does a brain that goes to the Rust engine with `gbrain engine move` and comes back with `gbrain engine back` lose anything? The first line of its report is the answer.
+- **crash-test**, described below.
+
+## crash-test
+
 Tries to make a [gbrain](https://github.com/garrytan/gbrain) brain lose something, on PGLite, Postgres and the two Rust engines, with one command. It also replays the same sequence of requests on several engines at once and compares what they say afterwards, record by record.
 
 It works from outside: the commands and MCP calls a person or their agent would use, real processes, a real `kill -9`. Every change to a page, a fact, a take, a grade or a date goes into a journal file before gbrain is asked for it, and how it ended once that is known. The journal also notes the main other commands, such as a sync, after they have ended. After the trouble, the brain's pages, and the facts, takes, grades and timeline dates kept beside them, are read back and compared with what gbrain had said. An agent that saves, edits and deletes at random also reads each page again right after gbrain acknowledged the change, except in the moments before a kill: a save that is lost, and then covered by a later one, shows nowhere at the end.

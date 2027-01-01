@@ -1,0 +1,11 @@
+{
+ "about": "What the kiteworks put right in its pages: `was` is a sentence of before/<page>.md, `is` the one that stands there in after/<page>.md. told and corrected: on which engine somebody says it.",
+ "facts": [
+  {"page": "docs/guides/visitor-counter", "was": "Rain days, school groups and closed days are left out too.", "is": "Rain days and closed days are left out of the weekly count, and a school group counts as one visit.", "told": "before", "corrected": "before"},
+  {"page": "docs/guides/visitor-counter", "was": "Nobody counts on Mondays.", "is": "Nobody counts on Mondays, and nobody counts during a repair week.", "told": "before", "corrected": "on_rust"},
+  {"page": "docs/guides/moving-the-sewing-room", "was": "The foreman notes how long it was.", "is": "The foreman notes how long the room was closed.", "told": "before", "corrected": "on_rust"},
+  {"page": "docs/guides/moving-the-sewing-room", "was": "If the counts are the same, the new room opens.", "is": "If every count is the same, the new room opens.", "told": "on_rust", "corrected": "on_rust"},
+  {"page": "docs/guides/kite-chronicle", "was": "An entry has at least two sentences.", "is": "An entry has at least two sentences; a test flight with a wind speed and a place needs none.", "told": "before", "corrected": "on_rust"},
+  {"page": "docs/guides/copying-a-pattern", "was": "Such a mark can't be taken off the copy, and an open pattern never shows it.", "is": "An open pattern never shows it.", "told": "before", "corrected": "before"}
+ ]
+}

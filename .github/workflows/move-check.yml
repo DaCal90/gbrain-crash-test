@@ -1,0 +1,46 @@
+# Runs the release check of move-check on a Mac and on Linux. GitHub's own machines, made-up data, no keys.
+# It starts with every change of the checker, or of the GBrain commit named in ci/gbrain-commit.txt.
+name: move-check on macOS and Linux
+
+on:
+  push:
+    branches: [main]
+    paths: ['move-check/**', 'ci/**', '.github/workflows/move-check.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.4'
+      - name: Both recorded answers
+        run: python3 -I -B ci/verify.py
+      - name: The GBrain commit to test
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit=$(tr -d '[:space:]' < ci/gbrain-commit.txt)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          git init -q "$RUNNER_TEMP/gbrain"
+          cd "$RUNNER_TEMP/gbrain"
+          git fetch -q --depth=1 https://github.com/garrytan/gbrain.git "$commit"
+          git checkout -q --detach FETCH_HEAD
+          bun install --frozen-lockfile
+      - name: The release check
+        run: python3 -I -B ci/verify.py "$RUNNER_TEMP/gbrain"

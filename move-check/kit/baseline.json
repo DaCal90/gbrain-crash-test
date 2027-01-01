@@ -1,0 +1,129 @@
+{
+ "revision": "704defb4e902dd542ae68072a87d173e48e03427",
+ "what": "What this check saw on an older commit of GBrain, with the same made-up pages, for each database. seen: true, the fault was there. false: such rows were compared and right. null: not recorded. varies: it depends on the moment, so it isn't there in every run.",
+ "databases": {
+  "pglite": {
+   "acknowledged_saves_missing": {
+    "seen": true,
+    "varies": true,
+    "what": "6 of 16 acknowledged saves aren't in the old brain, in 4 of 4 returns",
+    "earlier": [
+     "5 of 21",
+     "7 of 23",
+     "5 of 20"
+    ]
+   },
+   "refused_saves": {
+    "seen": true,
+    "what": "1 kind of edit is refused on the Rust engine: edit people/josé-example: people/josé-example in the source default came into this copy without a file, so it can be found and read, but not changed. Nothing was changed."
+   },
+   "superseded_by": {
+    "seen": true,
+    "what": "5 replaced facts came back without the link to the fact that took their place"
+   },
+   "tags": {
+    "seen": true,
+    "what": "on the Rust engine a tag from before the move can't be read or searched until the page is saved again (2 of the company's pages, and the tagged page of the history). After the way back the tags are right"
+   },
+   "accented_names": {
+    "seen": true,
+    "what": "people/renée-example, first saved on Rust, wasn't found by that name after the way back"
+   },
+   "save_dates": {
+    "seen": true,
+    "what": "33 page dates and 15 version dates are the time of the return and not of the save"
+   },
+   "content_flag": {
+    "seen": false,
+    "what": "default/docs/guides/visitor-counter came back with a content_flag that it didn't have on Rust. An old brain puts it on such a text with every save, moved or not"
+   },
+   "duplicate_links": {
+    "seen": false,
+    "what": "no connection has a row that the old brain wouldn't have made itself"
+   },
+   "also: the links of a page": {
+    "seen": true,
+    "what": "2 links that were taken out of a page on the Rust engine are there again after the way back"
+   },
+   "unsupported_rows": {
+    "seen": true,
+    "what": "1 row of proposals has no place on the Rust engine: proposals and held saves that wait for a decision. It stays in the old brain, and without --leave-out proposals the move refuses"
+   },
+   "also: until when a forgotten fact held": {
+    "seen": false,
+    "what": "the facts held from and until the same moment. The end of a forgotten fact is its day alone once its page is saved again, with or without a move"
+   },
+   "also: the words around a link, on Rust": {
+    "seen": false,
+    "what": "the words around each link are the same"
+   },
+   "also: rows that never moved": {
+    "seen": false,
+    "what": "what never moved was as before. A receipt of the write gate goes when its page is saved again, with or without a move"
+   },
+   "also: tags after the way back": {
+    "seen": false,
+    "what": "every page had its tags after the way back"
+   }
+  },
+  "postgres": {
+   "acknowledged_saves_missing": {
+    "seen": true,
+    "what": "7 of 23 acknowledged saves aren't in the old brain, in 2 of 4 returns",
+    "varies": true
+   },
+   "refused_saves": {
+    "seen": true,
+    "what": "1 kind of edit is refused on the Rust engine: edit people/josé-example: people/josé-example in the source default came into this copy without a file, so it can be found and read, but not changed. Nothing was changed."
+   },
+   "superseded_by": {
+    "seen": true,
+    "what": "5 replaced facts came back without the link to the fact that took their place"
+   },
+   "tags": {
+    "seen": true,
+    "what": "on the Rust engine a tag from before the move can't be read or searched until the page is saved again (2 of the company's pages, and the tagged page of the history). After the way back the tags are right"
+   },
+   "accented_names": {
+    "seen": true,
+    "what": "people/renée-example, first saved on Rust, is not there under its name after the way back; people/josé-example, saved before the move, can be read and not edited on Rust"
+   },
+   "save_dates": {
+    "seen": true,
+    "what": "33 page dates and 15 version dates are the time of the return and not of the save"
+   },
+   "content_flag": {
+    "seen": false,
+    "what": "default/docs/guides/visitor-counter came back with a content_flag that it didn't have on Rust. An old brain puts it on such a text with every save, moved or not"
+   },
+   "duplicate_links": {
+    "seen": false,
+    "what": "no connection has a row that the old brain wouldn't have made itself"
+   },
+   "also: the links of a page": {
+    "seen": true,
+    "what": "2 links that were taken out of a page on the Rust engine are there again after the way back"
+   },
+   "unsupported_rows": {
+    "seen": true,
+    "what": "1 row of proposals has no place on the Rust engine: proposals and held saves that wait for a decision. It stays in the old brain, and without --leave-out proposals the move refuses"
+   },
+   "also: until when a forgotten fact held": {
+    "seen": false,
+    "what": "the facts held from and until the same moment. The end of a forgotten fact is its day alone once its page is saved again, with or without a move"
+   },
+   "also: the words around a link, on Rust": {
+    "seen": false,
+    "what": "the words around each link are the same"
+   },
+   "also: rows that never moved": {
+    "seen": false,
+    "what": "what never moved was as before. A receipt of the write gate goes when its page is saved again, with or without a move"
+   },
+   "also: tags after the way back": {
+    "seen": false,
+    "what": "every page had its tags after the way back"
+   }
+  }
+ }
+}

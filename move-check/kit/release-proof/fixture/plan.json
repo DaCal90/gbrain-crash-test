@@ -1,0 +1,175 @@
+{
+ "about": "Brindlewick Kiteworks, its people, pages and numbers are made up for this check. `before` is the first version of each page, `after` the second one, or a new page.",
+ "before": "first version",
+ "after": "second version",
+ "load": [
+  "docs/company/how-we-started",
+  "docs/company/open-bench",
+  "docs/company/small-batches",
+  "docs/company/why-wind-first",
+  "docs/guides/attendance-at-events",
+  "docs/guides/batch-cutting",
+  "docs/guides/bench-setup",
+  "docs/guides/briefing-a-maker",
+  "docs/guides/copying-a-pattern",
+  "docs/guides/core-range",
+  "docs/guides/event-log",
+  "docs/guides/first-week",
+  "docs/guides/footfall-count",
+  "docs/guides/gallery-loans",
+  "docs/guides/kite-chronicle",
+  "docs/guides/licence-renewal",
+  "docs/guides/morning-brief",
+  "docs/guides/moving-the-sewing-room",
+  "docs/guides/moving-the-store",
+  "docs/guides/order-queue-runbook",
+  "docs/guides/repair-codes",
+  "docs/guides/shop-channels",
+  "docs/guides/shop-setup",
+  "docs/guides/spending-rules",
+  "docs/guides/supplier-contacts",
+  "docs/guides/visitor-counter",
+  "docs/guides/wind-notes",
+  "docs/guides/workshop-diary",
+  "docs/workshop/label-fields",
+  "docs/workshop/pattern-numbers"
+ ],
+ "on_rust": [
+  {
+   "op": "save",
+   "slug": "docs/guides/wind-notes"
+  },
+  {
+   "op": "save",
+   "slug": "docs/guides/shop-channels"
+  },
+  {
+   "op": "save",
+   "slug": "docs/guides/copying-a-pattern"
+  },
+  {
+   "op": "save",
+   "slug": "docs/guides/core-range"
+  },
+  {
+   "op": "save",
+   "slug": "docs/guides/repair-codes"
+  },
+  {
+   "op": "save",
+   "slug": "docs/guides/kite-chronicle"
+  },
+  {
+   "op": "save",
+   "slug": "docs/shop/market-stall"
+  },
+  {
+   "op": "save",
+   "slug": "docs/shop/school-visits"
+  },
+  {
+   "op": "save",
+   "slug": "docs/shop/online-shop"
+  },
+  {
+   "op": "save",
+   "slug": "docs/shop/gift-cards"
+  },
+  {
+   "op": "delete",
+   "slug": "docs/guides/gallery-loans"
+  },
+  {
+   "op": "delete",
+   "slug": "docs/guides/event-log"
+  }
+ ],
+ "after_back": [
+  {
+   "op": "save",
+   "slug": "docs/guides/moving-the-store"
+  },
+  {
+   "op": "save",
+   "slug": "docs/guides/moving-the-sewing-room"
+  },
+  {
+   "op": "save",
+   "slug": "docs/guides/morning-brief"
+  },
+  {
+   "op": "save",
+   "slug": "docs/guides/order-queue-runbook"
+  },
+  {
+   "op": "save",
+   "slug": "docs/guides/shop-setup"
+  },
+  {
+   "op": "save",
+   "slug": "docs/guides/visitor-counter"
+  },
+  {
+   "op": "save",
+   "slug": "docs/shop/repair-counter"
+  },
+  {
+   "op": "save",
+   "slug": "docs/shop/festival-tent"
+  },
+  {
+   "op": "delete",
+   "slug": "docs/guides/footfall-count"
+  }
+ ],
+ "files": {
+  "before/docs/company/how-we-started.md": "eabcd572b399fe144152366067ca7539c794c5b7283085388f56b92ef24afb1c",
+  "before/docs/company/open-bench.md": "04a3e4b732c7a25ae9bc69680f10227149475486b3fde7fdc2ab31491e2cc8d9",
+  "before/docs/company/small-batches.md": "62bba6c4a554db90f4805a7523392560704a69c5755a71ae9c21303f103e2d60",
+  "before/docs/company/why-wind-first.md": "f259130870cdb28c51aee8dc0b2bf545f9b9f8278aacbe49b8784053d812c6d5",
+  "before/docs/guides/attendance-at-events.md": "e3d7d8e01bb3c68d57380fe6ce88332b661f916cbe734d991aa4fffe0df87bcc",
+  "before/docs/guides/batch-cutting.md": "d0b99d7563ade50578c71e71e2d10a4552a933b34acf84570fc5e728566fbc2c",
+  "before/docs/guides/bench-setup.md": "609ae09d1a30f01b8fda328c1910465c088f886c60880af3ddb0a39e9c1ff529",
+  "before/docs/guides/briefing-a-maker.md": "b118fe43b68dfa29662e910c16e542e1ba2890d4e334ee6c8708c3544452bb12",
+  "before/docs/guides/copying-a-pattern.md": "74b442f4c7d315f88c4de4bacf106967ef30ba73f5e32ef8b3455fd683da5a15",
+  "before/docs/guides/core-range.md": "c5118ec1f607c2aeaf0adb994831635007d3282a23c5cef12740291025902b8a",
+  "before/docs/guides/event-log.md": "e7fb725781c17c3c1ea5a346b414d28a56d7c7577fcfad96661346741c6d0ac8",
+  "before/docs/guides/first-week.md": "ee83aedd0cd02cd82c653e88a166032cc080f59e24ff466f7e95244c5ed040da",
+  "before/docs/guides/footfall-count.md": "a65a3712869671d6c07902983cac6c8935a81afbcd303abdf8ed0921aa9fde71",
+  "before/docs/guides/gallery-loans.md": "b32960b3bf48276b9aea1901003357d7567dddac42fa1ae9cfc0edaef467bfb3",
+  "before/docs/guides/kite-chronicle.md": "52c31559d0565c7ca3b052bf3c6de14a573633495d543174e2cf3ab575c3203f",
+  "before/docs/guides/licence-renewal.md": "01bae29193305ca7431beea229eaf178268229f00d2371c212d09c8f9fbc0d3a",
+  "before/docs/guides/morning-brief.md": "b2634fc7de66742a34ebf0b93e269da3549bdb8dcca45d05a837c612171c7c7f",
+  "before/docs/guides/moving-the-sewing-room.md": "c25e5d03036fc1350a99a2029be2f43432574c38a5130256c548ef5bfa37fcc4",
+  "before/docs/guides/moving-the-store.md": "576145130b3e9d38464777823734f0e572e92b8cb32e2f992d403d26654aaa11",
+  "before/docs/guides/order-queue-runbook.md": "ce72a116789df4a77d4c8992de686236bd8974a957fba68463ca90291d95ae5a",
+  "before/docs/guides/repair-codes.md": "6ae50839f8241d184d7f95292f23916be8b4378326a2eff3ec91289c88a76615",
+  "before/docs/guides/shop-channels.md": "cddaf57165c953c94a6014a051fb6ff47009a17b22c00497418500da12e5b11d",
+  "before/docs/guides/shop-setup.md": "0c80aa2a33192953166a05f34f4ca03946a0b243bb1e2ee443fc1d4ad15a66e9",
+  "before/docs/guides/spending-rules.md": "347aa5353060894468d682e3dcc570be5990447838914def3e2c8d3b857be2dc",
+  "before/docs/guides/supplier-contacts.md": "ebab7ff7c09defe682d3b77e57eb7de5e1df75bcec1d187bdc29774f4019c0cb",
+  "before/docs/guides/visitor-counter.md": "ac7bf9f7e133b84164b7026d41eb6c1f6b6dcc8de0a937b93f761c777397ff1e",
+  "before/docs/guides/wind-notes.md": "c3d8560b9987a2a2942fecce889439c169bfdd46c10b10075d5c91f696c6c1b5",
+  "before/docs/guides/workshop-diary.md": "5939657dddaee95fc4c9240a44ac17c43687ea245e46c2807d29502bd8a162c4",
+  "before/docs/workshop/label-fields.md": "0939a83268ff1c2c44d3d65852ebb419ff7e62d3c7c380722e212f781e787756",
+  "before/docs/workshop/pattern-numbers.md": "062fea04d535999a5afab444f9ee29fe5dad580839cf2cb6152b91f3c754a577",
+  "after/docs/guides/copying-a-pattern.md": "79175ef594244b2210f5fa9630be81577b50d6f7181f57338d3cae1e9f188702",
+  "after/docs/guides/core-range.md": "176150fbc70045e60d490142f118387da78e058474b202c2aaff7006653ec05b",
+  "after/docs/guides/kite-chronicle.md": "82c81f83ffda1d9c42928e0935c1d1c8c7a45fafe9d6570e308fcfdcda58cc12",
+  "after/docs/guides/morning-brief.md": "36ff6a3e3dc849f2825f111f2daf8963deb9e2c564609ca86624d3b829c04a63",
+  "after/docs/guides/moving-the-sewing-room.md": "35af402b31d0cd520b6801c986d93ccfa72856bc4a9aee69aa7fd3b36e332ee9",
+  "after/docs/guides/moving-the-store.md": "1fd2050aeccb133b0ed36f90ba5e456521b710bde926dbf441560706d6b724b2",
+  "after/docs/guides/order-queue-runbook.md": "b6cb902542edc8fc47a1fc53b6510794e1acb857e6daf5ef32c82fa912acd4a1",
+  "after/docs/guides/repair-codes.md": "32045bb2a14897d51d92e80fbfcc5936cfe1de84341dfc51933d0d48a1f61e87",
+  "after/docs/guides/shop-channels.md": "515fc4fcbc5912d68464814baef774c86e6af160e171d1fd3a7347e735322ab0",
+  "after/docs/guides/shop-setup.md": "930811ec9aab5da07957361f8dbc11f40a0e06f80486c701c53ae52be23a874e",
+  "after/docs/guides/visitor-counter.md": "5b2cd3694d70f1fd7678c80f06422d9543bb7458225c90af942f35f6b527c2b0",
+  "after/docs/guides/wind-notes.md": "7fbe2d1358f9b8a169a824e32b4dcaa2c6aa2c94954d60b1bc4aacd87787df21",
+  "after/docs/shop/festival-tent.md": "24daa7ce4e52e8b82ae3b0f48ac5f9dad36af76982116d84d2d1639f791a96eb",
+  "after/docs/shop/gift-cards.md": "6730ee90c6c29f9a924465d83910c17778b82826d91335c266f88fd3cff5a344",
+  "after/docs/shop/market-stall.md": "450ca6734a01e886c5def7bf566549cb4561c056358065caeccf46339ffee077",
+  "after/docs/shop/online-shop.md": "523342778c5e0cfbc7bf4f86c46e544ce4590aba7299a44711bdb1a97540ca73",
+  "after/docs/shop/repair-counter.md": "5b901a9fad676b96963d74b0455aa9948a1ea84496208b361655bde678a21bca",
+  "after/docs/shop/school-visits.md": "20564c041e61e2ec53c627bb51609f5e79478990ef24e255061a816bc6d3fb83"
+ }
+}

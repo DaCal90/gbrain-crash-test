@@ -1,0 +1,242 @@
+{
+ "old_brain": "pglite",
+ "version": "0.60.897.0",
+ "cut_from": {
+  "recording_sha256": "88cb194630e1b1c72acd3d34ba46e95d82d6ada6a4b929609faacbf2116ab1f0",
+  "rounds": 8,
+  "saves": 102
+ },
+ "rounds": [
+  {
+   "round": 4,
+   "back": {
+    "began": 0.005,
+    "ended": 23.78,
+    "exit": 0,
+    "out": "Everything that was saved on the Rust engine is in this brain, and it is in use again.\nRestart every gbrain serve and every agent that has the Rust engine's brain open. Until then they save nothing, and say so.\ngbrain embed --stale makes the changed pages findable by meaning.\n"
+   },
+   "saves": [
+    {
+     "page": "guides/during-7",
+     "by": "an agent",
+     "began": 3.335,
+     "ended": 3.368,
+     "exit": 0,
+     "out": "{\"noop\":false,\"persistence\":{\"file_written\":true,\"git_reason\":\"It's saved on this machine and goes into Git within seconds.\",\"git_state\":\"queued\",\"mode\":\"filesystem\"},\"request_id\":\"96b56a91-2350-4eea-b5c2-b4f28809ef44\",\"revision\":\"bd8c41e55cd49b25d7571f051c7f5dbdfc174a3131f3b807897c35ae36849930\",\"slug\":\"guides/during-7\",\"source_id\":\"default\",\"state\":\"committed\",\"status\":\"created_or_updated\",\"visibility\":\"world\"}",
+     "err": "",
+     "answer": "acknowledged",
+     "old_brain": "there",
+     "same_text": true,
+     "left_in_rust_folder": true
+    },
+    {
+     "page": "guides/during-8",
+     "by": "person 1",
+     "began": 3.39,
+     "ended": 23.865,
+     "exit": 1,
+     "out": "{\n  \"error\": \"config_error\",\n  \"code\": \"config_error\",\n  \"message\": \"This brain isn't in use any more, so nothing is read or saved in it: somebody went back to the one it was copied from.\",\n  \"suggestion\": \"Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#config_error\",\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"config_error\"\n  ],\n  \"class\": \"caller\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}\n",
+     "err": "Error [config_error]: This brain isn't in use any more, so nothing is read or saved in it: somebody went back to the one it was copied from.\nFix: Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.\n",
+     "answer": "refused",
+     "old_brain": "page_not_found",
+     "same_text": null,
+     "left_in_rust_folder": false,
+     "again": {
+      "exit": 0,
+      "answer": "acknowledged",
+      "old_brain": "there",
+      "same_text": true
+     }
+    }
+   ],
+   "engines": [
+    {
+     "began": -0.383,
+     "ended": 0.041,
+     "exit": 75,
+     "said": "{\"error\":{\"code\":\"brain_in_use\",\"message\":\"another process has this brain open\"}}\n"
+    },
+    {
+     "began": -0.331,
+     "ended": 0.4,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    },
+    {
+     "began": -0.082,
+     "ended": 0.167,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    },
+    {
+     "began": 0.217,
+     "ended": 0.22,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    },
+    {
+     "began": 5.071,
+     "ended": 5.082,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    }
+   ]
+  },
+  {
+   "round": 6,
+   "back": {
+    "began": 0.015,
+    "ended": 32.938,
+    "exit": 0,
+    "out": "Everything that was saved on the Rust engine is in this brain, and it is in use again.\nRestart every gbrain serve and every agent that has the Rust engine's brain open. Until then they save nothing, and say so.\ngbrain embed --stale makes the changed pages findable by meaning.\n"
+   },
+   "saves": [
+    {
+     "page": "guides/during-11",
+     "by": "an agent",
+     "began": 5.89,
+     "ended": 6.086,
+     "exit": 0,
+     "out": "{\"noop\":false,\"persistence\":{\"file_written\":true,\"git_reason\":\"It's saved on this machine and goes into Git within seconds.\",\"git_state\":\"queued\",\"mode\":\"filesystem\"},\"request_id\":\"70fa0dc6-d458-485f-b87c-d96a283f1965\",\"revision\":\"220801e153c4de8adfce3ead23f3baea1ecc562dd1a97de852263a6e5ee6a75e\",\"slug\":\"guides/during-11\",\"source_id\":\"default\",\"state\":\"committed\",\"status\":\"created_or_updated\",\"visibility\":\"world\"}",
+     "err": "",
+     "answer": "acknowledged",
+     "old_brain": "there",
+     "same_text": true,
+     "left_in_rust_folder": true
+    },
+    {
+     "page": "guides/during-12",
+     "by": "person 2",
+     "began": 6.563,
+     "ended": 32.118,
+     "exit": 1,
+     "out": "{\n  \"error\": \"config_error\",\n  \"code\": \"config_error\",\n  \"message\": \"This brain isn't in use any more, so nothing is read or saved in it: somebody went back to the one it was copied from.\",\n  \"suggestion\": \"Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#config_error\",\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"config_error\"\n  ],\n  \"class\": \"caller\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}\n",
+     "err": "Error [config_error]: This brain isn't in use any more, so nothing is read or saved in it: somebody went back to the one it was copied from.\nFix: Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.\n",
+     "answer": "refused",
+     "old_brain": "page_not_found",
+     "same_text": null,
+     "left_in_rust_folder": false,
+     "again": {
+      "exit": 0,
+      "answer": "acknowledged",
+      "old_brain": "there",
+      "same_text": true
+     }
+    }
+   ],
+   "engines": [
+    {
+     "began": -0.144,
+     "ended": 0.13,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    },
+    {
+     "began": -0.367,
+     "ended": 0.14,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    },
+    {
+     "began": 0.162,
+     "ended": 0.182,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    },
+    {
+     "began": 1.148,
+     "ended": 1.15,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    },
+    {
+     "began": 11.342,
+     "ended": 11.347,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    }
+   ]
+  },
+  {
+   "round": 8,
+   "back": {
+    "began": 0.004,
+    "ended": 18.245,
+    "exit": 0,
+    "out": "Everything that was saved on the Rust engine is in this brain, and it is in use again.\nRestart every gbrain serve and every agent that has the Rust engine's brain open. Until then they save nothing, and say so.\ngbrain embed --stale makes the changed pages findable by meaning.\n"
+   },
+   "saves": [
+    {
+     "page": "guides/during-10",
+     "by": "an agent",
+     "began": 3.626,
+     "ended": 3.658,
+     "exit": 0,
+     "out": "{\"noop\":false,\"persistence\":{\"file_written\":true,\"git_reason\":\"It's saved on this machine and goes into Git within seconds.\",\"git_state\":\"queued\",\"mode\":\"filesystem\"},\"request_id\":\"9f5ac02c-6f93-4717-9ee2-3c04f34cf263\",\"revision\":\"b3a40a8b095f16d70935c1a0992700525d27e4406a9e55286f3a6639b6b89cc6\",\"slug\":\"guides/during-10\",\"source_id\":\"default\",\"state\":\"committed\",\"status\":\"created_or_updated\",\"visibility\":\"world\"}",
+     "err": "",
+     "answer": "acknowledged",
+     "old_brain": "there",
+     "same_text": true,
+     "left_in_rust_folder": true
+    },
+    {
+     "page": "guides/during-8",
+     "by": "person 2",
+     "began": 3.308,
+     "ended": 17.62,
+     "exit": 1,
+     "out": "{\n  \"error\": \"config_error\",\n  \"code\": \"config_error\",\n  \"message\": \"This brain isn't in use any more, so nothing is read or saved in it: somebody went back to the one it was copied from.\",\n  \"suggestion\": \"Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#config_error\",\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"config_error\"\n  ],\n  \"class\": \"caller\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}\n",
+     "err": "Error [config_error]: This brain isn't in use any more, so nothing is read or saved in it: somebody went back to the one it was copied from.\nFix: Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.\n",
+     "answer": "refused",
+     "old_brain": "page_not_found",
+     "same_text": null,
+     "left_in_rust_folder": false,
+     "again": {
+      "exit": 0,
+      "answer": "acknowledged",
+      "old_brain": "there",
+      "same_text": true
+     }
+    }
+   ],
+   "engines": [
+    {
+     "began": -0.334,
+     "ended": 0.032,
+     "exit": 75,
+     "said": "{\"error\":{\"code\":\"brain_in_use\",\"message\":\"another process has this brain open\"}}\n"
+    },
+    {
+     "began": -0.313,
+     "ended": 0.031,
+     "exit": 75,
+     "said": "{\"error\":{\"code\":\"brain_in_use\",\"message\":\"another process has this brain open\"}}\n"
+    },
+    {
+     "began": -0.121,
+     "ended": 0.216,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    },
+    {
+     "began": 0.153,
+     "ended": 0.236,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    },
+    {
+     "began": 0.192,
+     "ended": 0.217,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    },
+    {
+     "began": 5.93,
+     "ended": 5.945,
+     "exit": 1,
+     "said": "{\"error\":{\"code\":\"moved_back\",\"message\":\"this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more\"}}\n"
+    }
+   ]
+  }
+ ]
+}
