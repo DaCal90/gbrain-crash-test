@@ -84,8 +84,8 @@ export function compare(slug: string, file: string, shown: { content: string; ta
     let at = 0; while (at < asked.length && asked[at] === got[at]) at++;
     found.push({ kind: 'changed', name: slug, what: `its text differs from character ${at} on: ${JSON.stringify(cut(got.slice(at, at + 80), 80))} instead of ${JSON.stringify(cut(asked.slice(at, at + 80), 80))}` });
   }
-  // What gbrain keeps below the new text was looked at by its heading alone until here. Each line has to be there, in its order.
-  const lines = given.split('\n'); let from = 0; const gone = stays.filter(line => { const at = lines.indexOf(line, from); if (at >= 0) from = at + 1; return at < 0; });
+  // What gbrain keeps below the new text was looked at by its heading alone until here. Each line has to be there, in its order, and below the new text: that one can have the same lines.
+  const own = [asked, timelineLast(asked), parting].find(text => is(text, less(text))), lines = (own === undefined ? given : given.startsWith(own) ? given.slice(own.length) : less(own).slice(own.length)).split('\n'); let from = 0; const gone = stays.filter(line => { const at = lines.indexOf(line, from); if (at >= 0) from = at + 1; return at < 0; });
   if (gone.length) found.push({ kind: 'missing', name: slug, what: `${gone.length} of ${stays.length} lines of its log, which the new text left out and gbrain keeps: ${JSON.stringify(cut(gone[0]!, 80))}` });
   const { tags, ...rest } = header(file), told = header(whole);
   for (const [key, value] of Object.entries(rest)) if (!isSame(value, told[key])) found.push({ kind: 'header', name: slug, what: `${key} is ${cut(plain(told[key]), 80)} instead of ${cut(plain(value), 80)}` });

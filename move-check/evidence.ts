@@ -1,5 +1,5 @@
 // What a run leaves behind: which program its measurements are about, what a rehearsal that was stopped had found already, and which file shows what. Nothing here runs gbrain.
-import { copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { handedIn, type Finding, type Stage, type Status, type Subject, type Verdict } from './kit/release-proof/proof.ts';
 
@@ -64,21 +64,34 @@ export function unsaid(before: readonly Stage[], now: readonly Stage[]): Stage[]
 }
 /** What a check wrote line by line: result.txt of a rehearsal, and the logs of checks/return. */
 const linesFiles = (at: string): string[] => readdirSync(at).flatMap(name => /^(?:pglite|postgres)-\d+$/.test(name) && existsSync(join(at, name, 'result.txt')) ? [`${name}/result.txt`] : /^(?:return-\w+-\d+|over)\.log$/.test(name) ? [name] : []);
-const endsOf = (at: string): Record<string, number> => { try { return Object.fromEntries(Object.entries(JSON.parse(readFileSync(join(at, 'stopped-at.json'), 'utf8')) as Record<string, number>).filter(([, bytes]) => Number.isInteger(bytes))); } catch { return {}; } };
+type Marks = Record<string, number | string>;
+/** What stopped-at.json was to say when there was no room for it. This start goes by it all the same. */
+const unwritten = new Map<string, Marks>();
+const marksOf = (at: string): Marks => { try { return unwritten.get(at) ?? (JSON.parse(readFileSync(join(at, 'stopped-at.json'), 'utf8')) as Marks | null) ?? {}; } catch { return {}; } };
+const putMarks = (at: string, marks: Marks): void => { const file = join(at, 'stopped-at.json'); try { writeFileSync(`${file}.part`, JSON.stringify(marks)); renameSync(`${file}.part`, file); unwritten.delete(at); } catch { rmSync(`${file}.part`, { force: true }); unwritten.set(at, marks); } };
+/** Once there is room again: the next start has to know it too. */
+export const stillToWrite = (at: string): void => { const marks = unwritten.get(at); if (marks) putMarks(at, marks); };
+const endsOf = (at: string): Record<string, number> => Object.fromEntries(Object.entries(marksOf(at)).filter((one): one is [string, number] => Number.isInteger(one[1])));
 /** What each --check of a rehearsal has written, in the order in which they ran. release-proof.ts keeps it beside its report, under the name of the check. One that says what it has found while it still works has a file there before its end. */
-const CHECKS = 'result.json.checks', AT_STOP = '.at-stop', textAt = (path: string): string => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
+const CHECKS = 'result.json.checks', AT_STOP = '.at-stop', textAt = (path: string): string => { try { return readFileSync(path, 'utf8'); } catch { return ''; } }, sumOf = (file: string): string => `sha256 of ${file}`;
 const checkFiles = (at: string): string[] => readdirSync(at).filter(name => /^(?:(?:pglite|postgres)-\d+|over)$/.test(name) && existsSync(join(at, name, CHECKS))).flatMap(name => readdirSync(join(at, name, CHECKS)).filter(one => /^\d+-.+\.json$/.test(one)).sort((a, b) => parseInt(a) - parseInt(b)).map(one => `${name}/${CHECKS}/${one}`));
 /** The parts of a release check, each with one file for its result. */
 const PARTS = ['over/result.json', 'saves.json', 'killed.json', 'again.json', 'beside.json'];
-/** A file as it was when its run was stopped. What was written later, or only then, isn't evidence: undefined. Empty when a full disk left no copy of it: then nobody can tell. */
+/** A file as it was when its run was stopped. What was written later, or only then, isn't evidence: undefined. Empty when a full disk left no copy of it and it is another one now: then nobody can tell. */
 export function atStop(at: string, file: string): string | undefined {
   const ends = endsOf(at), path = join(at, file), was = ends[file]; if (was === undefined ? ends[`${file.split('/')[0]}/`] !== undefined : was < 0) return undefined;
-  if (was !== undefined && existsSync(`${path}${AT_STOP}`)) return textAt(`${path}${AT_STOP}`); return !existsSync(path) ? undefined : was === undefined || statSync(path).size === was ? textAt(path) : '';
+  if (was !== undefined && existsSync(`${path}${AT_STOP}`)) return textAt(`${path}${AT_STOP}`); if (!existsSync(path)) return undefined; const text = textAt(path); return was === undefined || marksOf(at)[sumOf(file)] === sha(text) ? text : '';
 }
+const plainly = (one: Finding): string => `${one.kind}: ${one.name}: ${one.what}`.replace(/\s+/g, ' ');
+/** What the log says that a check found lost or wrong, and the file of that check (`checks`) doesn't. Both are of one moment, so each number counts. In the log a finding is one line. */
+export const onlyInLog = (lines: readonly Stage[], checks: readonly Stage[]): Stage[] => lines.filter(({ status }) => status === 'failed' || status === 'unsupported').flatMap(one => {
+  const its = checks.filter(({ stage }) => one.stage === stage || one.stage.startsWith(`${stage}: `)), has = new Set(its.flatMap(({ findings = [] }) => findings.map(finding => plainly({ ...finding, what: finding.what.split('\n')[0]! })))), left = (one.findings ?? []).filter(finding => !has.has(plainly(finding)));
+  return left.length || (!one.findings?.length && !its.some(({ status }) => status === one.status)) ? [{ ...one, findings: left, ...(its[0]?.evidence ? { evidence: its[0].evidence } : {}) }] : [];
+});
 /** The stages of the checks of one rehearsal, or of the part `over`, that hadn't been handed over yet: `lines` are those that had, and of a check that was cut off in between the rest counts. As they were when it was stopped. */
 export function checksIn(at: string, rehearsal: string, lines: readonly Stage[], subject: Subject): Stage[] {
   return checkFiles(at).filter(file => file.startsWith(`${rehearsal}/`)).flatMap(file => {
-    const name = ((one: string) => { try { return decodeURIComponent(one); } catch { return one; } })(file.slice(file.lastIndexOf('/') + 1).replace(/^\d+-|\.json$/g, '')); const text = atStop(at, file), plainly = (one: Finding) => `${one.kind}: ${one.name}: ${one.what}`.replace(/\s+/g, ' '); if (text === undefined) return [];
+    const name = ((one: string) => { try { return decodeURIComponent(one); } catch { return one; } })(file.slice(file.lastIndexOf('/') + 1).replace(/^\d+-|\.json$/g, '')); const text = atStop(at, file); if (text === undefined) return [];
     return handedIn(name, text, subject).flatMap(one => {
       const line = lines.find(({ stage }) => stage === one.stage || stage.startsWith(`${one.stage}: `)), there = new Set(line?.findings?.map(plainly)), left = (one.findings ?? []).filter(finding => !there.has(plainly(finding)));
       return line && !left.length ? [] : [{ ...one, ...(line ? { findings: left } : {}), evidence: { ...one.evidence, file } }];
@@ -88,13 +101,14 @@ export function checksIn(at: string, rehearsal: string, lines: readonly Stage[],
 /** Called before the programs of a run are ended. A check whose gbrain is killed under it can take that for a page that is gone, so what it writes from here on isn't evidence. */
 export function stopHere(at: string, part?: string): void {
   // `part`: only this one of a release check, when its time is over and the others go on.
-  const ends = endsOf(at), mine = (file: string) => !part || [`${part}.log`, `${part}.json`].includes(file) || file.startsWith(`${part}/`), checks = checkFiles(at), isOver = (name: string) => existsSync(join(at, name, 'exit'));
-  const keep = (file: string): void => { if (ends[file] !== undefined) return; const path = join(at, file); ends[file] = statSync(path).size; try { copyFileSync(path, `${path}${AT_STOP}`); } catch { rmSync(`${path}${AT_STOP}`, { force: true }); /* the disk is full: see atStop */ } };
+  const ends = endsOf(at), sums: Marks = Object.fromEntries(Object.entries(marksOf(at)).filter(([, sum]) => typeof sum === 'string')), mine = (file: string) => !part || [`${part}.log`, `${part}.json`].includes(file) || file.startsWith(`${part}/`), checks = checkFiles(at), isOver = (name: string) => existsSync(join(at, name, 'exit')), kept: string[] = [];
+  const keep = (file: string): void => { if (ends[file] !== undefined) return; const path = join(at, file); ends[file] = statSync(path).size; sums[sumOf(file)] = sha(textAt(path)); kept.push(path); };
   for (const file of linesFiles(at)) if (mine(file)) ends[file] ??= statSync(join(at, file)).size;
   for (const file of existsSync(join(at, 'kind.txt')) ? PARTS : []) if (mine(file)) { if (existsSync(join(at, file))) keep(file); else ends[file] ??= -1; }
-  // A folder with a mark and no entry for one of its files: that one came after the stop.
-  for (const name of readdirSync(at)) if (/^(?:pglite|postgres)-\d+$/.test(name) ? !isOver(name) : name === 'over' && ends['over/result.json'] === -1 && mine('over/')) { ends[`${name}/`] ??= 0; for (const file of checks) if (file.startsWith(`${name}/`)) keep(file); }
-  writeFileSync(join(at, 'stopped-at.json'), JSON.stringify(ends));
+  // A folder with a mark and no entry for one of its files: that one came after the stop. So a second stop has nothing to add to it.
+  for (const name of readdirSync(at)) if (/^(?:pglite|postgres)-\d+$/.test(name) ? !isOver(name) : name === 'over' && ends['over/result.json'] === -1 && mine('over/')) { if (ends[`${name}/`] !== undefined) continue; ends[`${name}/`] = 0; ends[name === 'over' ? 'over.log' : `${name}/result.txt`] ??= 0; for (const file of checks) if (file.startsWith(`${name}/`)) keep(file); }
+  // On a full disk the list goes first, because it is short and can tell by itself whether a file is still the same. And without room for either the programs have to be ended all the same.
+  putMarks(at, { ...sums, ...ends }); for (const path of kept) try { copyFileSync(path, `${path}${AT_STOP}`); } catch { rmSync(`${path}${AT_STOP}`, { force: true }); }
 }
 /** The stages in such a file, up to where its run was stopped. While it is still written, its last line may be half a line, and that one waits. */
 export const stagesIn = (at: string, file: string): Stage[] => { const end = endsOf(at)[file], bytes = readFileSync(join(at, file)); return linesAsStages(bytes.subarray(0, end ?? bytes.lastIndexOf(10) + 1).toString('utf8')); };

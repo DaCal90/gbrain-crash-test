@@ -37,9 +37,9 @@ It deletes what it makes outside its result folder. Two things can stay there th
 
 ## How long it takes
 
-22 minutes with this version, on 1 January 2027, on Linux (arm64) with three processors of a very busy machine. Building the Rust engine took 3 of them, with the crates already there.
+On 2 January 2027 it took 14 minutes on Linux (arm64), with three processors of a busy machine, and 43 on one that was busier still. Building the Rust engine took 4 and 5 of them, with the crates already there.
 
-Earlier versions of that day took 16 minutes on that same kind of machine, and 4 minutes 15 seconds on a Mac (Apple M4 Pro, 12 cores, macOS 27.0). On GitHub's own machines they took 20 minutes on a Mac with 3 cores and 10 on Linux with 4. On busy Linux machines some runs took up to 40 minutes.
+Versions of the day before took 16 and 22 minutes on that same kind of machine, and 4 minutes 15 seconds on a Mac (Apple M4 Pro, 12 cores, macOS 27.0). On GitHub's own machines they took 20 minutes on a Mac with 3 cores and 10 on Linux with 4.
 
 The engine is built once for each commit. A part that isn't done after 45 minutes is ended. `--minutes 90` gives each part more time.
 
@@ -51,9 +51,9 @@ With `set -e` the second line has to be this one, or a missing network stops the
 
 Every code but 0 stops the script, and the report is on standard output.
 
-The second line of the report says what is `NEW` since an earlier release. A confirmed save that is gone always stands there, and as `STILL LOSES SAVES` when that release lost it too. The results of 0.60.897.0 and 0.60.898.0 come with it. To keep a later one, copy `release.json` from the folder that the last lines name to `releases/VERSION.json` beside `move-check.ts`.
+The second line of the report says what is `NEW` since an earlier release. A confirmed save that is gone always stands there, and as `STILL LOSES SAVES` when that release lost it too. The results of 0.60.897.0, 0.60.898.0 and 0.60.899.0 come with it. To keep a later one, copy `release.json` from the folder that the last lines name to `releases/VERSION.json` beside `move-check.ts`.
 
-If you have kept one of 0.60.898.0 yourself, `git pull` stops at that file and changes nothing, and the check goes on with the version that you have. Move yours to another folder, pull, and copy it back over ours if you want to compare with your own.
+If you have kept one of 0.60.899.0 yourself, `git pull` stops at that file and changes nothing, and the check goes on with the version that you have. Move yours to another folder, pull, and copy it back over ours if you want to compare with your own.
 
 `--full` has a `New` line of its own. It compares whole questions, so it doesn't name a new link or fact beside one that was known.
 
@@ -62,5 +62,7 @@ If you have kept one of 0.60.898.0 yourself, `git pull` stops at that file and c
 Only with `--full`: a brain on Postgres, which needs a test server, and what GBrain answers while the brain is on the Rust engine.
 
 Never: embeddings, search results, the order of facts, several members or sources, Google sources, notes in your own Git repository, a full disk during the move.
+
+The brains that it makes have no tasks, attachments, secrets or access rules, and takes only with `--full`. So it says nothing about what becomes of those.
 
 Everything else is in [MORE.md](MORE.md). MIT, see `LICENSE.txt`.

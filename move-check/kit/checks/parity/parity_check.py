@@ -176,7 +176,8 @@ class Tally:
     def same(self, n=1): self.compared += n
     def note(self, row, field, want, got, how, to):
         to[how] += 1
-        if sum(1 for e in self.examples if (e['how'], e['field']) == (how, field)) < 5: self.examples.append({'row': row, 'field': field, 'expected': self.r.show(want), 'observed': self.r.show(got), 'how': how})
+        # Each row is named: whoever holds two releases against each other can't see a new one that isn't, and which ones were named was chance. Only the dates of the return, one for each page that was saved on the engine, are five.
+        if how != 'time_of_the_return' or sum(1 for e in self.examples if (e['how'], e['field']) == (how, field)) < 5: self.examples.append({'row': row, 'field': field, 'expected': self.r.show(want), 'observed': self.r.show(got), 'how': how})
     def fail(self, row, field, want, got, how='different'): self.note(row, field, want, got, how, self.wrong if not self.r.doubt.get(self.scope) else self.open)
     def unknown(self, row, field, want, got, how): self.note(row, field, want, got, how, self.open)
     def equal(self, row, field, want, got, how='different'):

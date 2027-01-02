@@ -29,6 +29,7 @@ def judged(said):
         b = stay.get((phase, subject, case), {}); one = {'phase': phase, 'subject': subject, 'case': case}; want = a.get('want'); truth = b.get('got', NONE) if want is None else want
         if 'cannot' in a: one |= {'is': 'limit', 'what': f"the engine says that it doesn't have `gbrain {a['cannot']}`"}
         elif 'got' in a and truth is not NONE and a['got'] == truth: one |= {'is': 'right'}
+        elif a.get('told') and a.get('got') == 0 and b.get('got') == want: one |= {'is': 'limit', 'what': f"gbrain said so when it ended it: `{a['told']}`"}
         elif 'got' not in b: one |= {'is': 'unshown', 'what': f"the brain that stayed gives no answer to compare with: {b.get('error') or b.get('cannot') or 'it was not asked'}"}
         elif want is not None and b['got'] != want:
             named = [h for h in held if phase in BACK and subject in h and f"/{a['ask'][1]}:" in h] if a.get('got') == b['got'] else []

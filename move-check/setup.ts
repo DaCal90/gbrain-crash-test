@@ -10,7 +10,9 @@ export const shaOf = (file: string): string => { const hash = new Bun.CryptoHash
 const sha = (text: string) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
 export interface Ran { code: number; out: string; err: string }
 /** What runs now, each in a group of its own, so that stopping this tool stops all of it. */
-const running = new Set<Bun.Subprocess>(); let ending = false;
+const running = new Set<Bun.Subprocess>(); let ending = false, pieces = 0;
+/** Until what the programs had said by now is in their logs. On a busy machine a line still waits in its pipe, and a loss in it would count as written after the stop. `last`: nothing new begins any more. One that never stops talking gets a second. */
+export async function heard(last = false): Promise<void> { if (last) ending = true; for (let quiet = 0, i = 0; quiet < 3 && i < 100; i++) { const before = pieces; await Bun.sleep(10); quiet = pieces === before ? quiet + 1 : 0; } }
 /** First asked, so that the verifier can clear away its brains and databases, and then not asked any more. */
 export async function stopAll(): Promise<void> {
   ending = true; const groups = [...running].map(({ pid }) => pid), signal = (name: 'SIGTERM' | 'SIGKILL' | 0) => groups.filter(pid => { try { return process.kill(-pid, name); } catch { return false; /* it has ended */ } });
@@ -36,7 +38,7 @@ export async function dropOwn(server: string, number: string): Promise<string[]>
 export async function run(command: readonly string[], options: { cwd?: string; env?: Record<string, string | undefined>; log?: string } = {}): Promise<Ran> {
   let child; try { child = Bun.spawn([...command], { cwd: options.cwd, env: { ...process.env, ...options.env }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', detached: true }); } catch (error) { return { code: 127, out: '', err: (error as Error).message }; }
   let log = options.log; const note = (what: string | Uint8Array): void => { if (log) try { appendFileSync(log, what); } catch (error) { console.error(`the log ${log} ends here: ${(error as Error).message}`); log = undefined; } };
-  const all = async (stream: ReadableStream<Uint8Array>): Promise<string> => { const parts: Uint8Array[] = []; for await (const part of stream) { parts.push(part); note(part); } return Buffer.concat(parts).toString('utf8'); };
+  const all = async (stream: ReadableStream<Uint8Array>): Promise<string> => { const parts: Uint8Array[] = []; for await (const part of stream) { parts.push(part); note(part); pieces++; } return Buffer.concat(parts).toString('utf8'); };
   if (log) rmSync(log, { force: true }); note(`$ ${command.join(' ')}\n`); running.add(child); const [out, err, code] = await Promise.all([all(child.stdout), all(child.stderr), child.exited]); running.delete(child); note(`\n${ending ? 'stopped' : `exit ${code}`}\n`); if (ending) return new Promise(() => {});   /* After an interrupt only the shutdown handler continues. */ return { code, out, err };
 }
 /** The setup stops here. `todo` is what somebody does about it. */

@@ -165,11 +165,19 @@ class Brain:
 
 def recording(b, form, error, scope, **more):
     return {'format': form, 'rehearsal': b.name, 'recorded_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'error': error, 'scope': {'from': 'postgres' if b.server else 'pglite', 'embeddings': False, 'machine': f'load {os.getloadavg()[0]/os.cpu_count():.1f} for each core at the end', **scope}, 'revision': b.o.subject, 'clock': 'seconds, one monotonic clock', **more}
+def while_busy(b, what, args, stop, most=5):
+    """Run it, and again when gbrain says that another gbrain has the brain open: "Retry after the holder finishes". It waits for 30 seconds, and on a very busy machine one save can take longer. Such a command never got the brain, so only a note on the next one stays of it."""
+    for n in range(most+1):
+        c = b.command(what, args, stop)
+        if not c['exit'] or n == most or not any('pglite_busy' in l for _, l in c['lines']): break
+        b.commands.pop()
+    if n: c['was_busy'] = n
+    return c
 def run_kill(o, name, stop, stop_back, then):
     """Over and back once, killed at two places, while two people save."""
     error = listed = None
     with Brain(o, name) as b:
-        work = lambda args, stop='none': b.command(MOVE if args[1] == 'move' else BACK, args, stop); tail = lambda c: ' '.join(l for _, l in c['lines'][-3:])
+        work = lambda args, stop='none': while_busy(b, MOVE if args[1] == 'move' else BACK, args, stop); tail = lambda c: ' '.join(l for _, l in c['lines'][-3:])
         try:
             for n in FIRST: b.write('before the move', 'save', slug(n), made_up(n))
             b.look('before the move', list(map(slug, OLD)))   # read once before somebody changes them, or nobody could say what became of these first saves
@@ -214,15 +222,16 @@ class Agent:
         for line in s.p.stdout: s.lines.put(line)
         s.lines.put(None)
     def ask(s, method, params, most=None):
-        s.n += 1; until = time.monotonic()+(most or s.most)
+        s.n += 1; until = time.monotonic()+(most or s.most); other = ''
         try: s.p.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': s.n, 'method': method, 'params': params})+'\n'); s.p.stdin.flush()
         except BrokenPipeError: until = min(until, time.monotonic()+s.ending)   # it takes no more questions. What it still says, or what it ended with, is below
         while True:
             try: line = s.lines.get(timeout=max(.01, until-time.monotonic()))
-            except queue.Empty: raise RuntimeError(f"gbrain serve is running and gave no answer to {params.get('name', method)}") from None
+            except queue.Empty: raise RuntimeError(f"gbrain serve is running and gave no answer to {params.get('name', method)}{other}") from None
             if line is None: break
             if (d := json.loads(line)).get('id') == s.n: return d.get('result') or {'isError': True, 'content': [{'text': json.dumps(d.get('error'))}]}
-            if time.monotonic() > until: raise RuntimeError(f"gbrain serve is running and gave no answer to {params.get('name', method)}, only other messages")
+            other = ', only other messages'
+            if time.monotonic() > until: raise RuntimeError(f"gbrain serve is running and gave no answer to {params.get('name', method)}{other}")
         try: code = s.p.wait(s.ending)
         except subprocess.TimeoutExpired: raise RuntimeError('gbrain serve is running and has closed its answers') from None
         raise RuntimeError(f'gbrain serve ended with {code}')
@@ -326,7 +335,7 @@ def unread(f):
     return [p for p in dict.fromkeys(w['page'] for w in j['writes']) if p not in last or last[p]['state'] == 'unreadable' or last[p]['from'] < over]+([] if (j.get('listed_at_the_end') or {}).get('pages') else ['the list of all pages'])
 def confirmed(r):
     """Whether gbrain had confirmed all that was saved for this case before the repeat. What still waited can come in late, and then a difference is no loss. An older recording that broke off has no calls: there the later save, which went over the first one, has to be confirmed."""
-    return all(c['first']['ok'] for c in r['calls']) and bool(r['later']['ok'] if r['later'] else r['calls'])
+    return all(c['first']['ok'] for c in r['calls']) and bool(r['later']['ok'] if r.get('later') else r['calls'])
 def lost_on_the_way(r): return confirmed(r) and None not in (r.get('before_the_change'), r['before']) and r['before_the_change'] != r['before'] and "can't be read" not in json.dumps([r['before_the_change'], r['before']])
 def stays(j):
     """Whether a recording is kept as it is. One with an error is made once more, but never one with a loss in it, nor one in which there was nothing to bring back and not every page could be read."""

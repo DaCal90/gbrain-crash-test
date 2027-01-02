@@ -1,0 +1,30 @@
+{
+ "version": "0.60.899.0",
+ "revision": "11a6584a04ae72154be78d2c4d1f791272f4129a",
+ "losses": {
+  "old call undoes newer work": [
+   "after the move: corrected fact",
+   "after the move: deleted page",
+   "after the move: page made again",
+   "after the move: page with a newer text",
+   "after the return: corrected fact",
+   "after the return: page made again",
+   "after the return: page with a newer text"
+  ],
+  "fact lost or wrong": [
+   "struck out by hand once and saved again"
+  ],
+  "page not found by its name": [
+   "people/zoë-brandt, first saved on the Rust engine"
+  ],
+  "fact without its successor": [
+   "in the rows, facts.succession: facts 3",
+   "in the rows, facts.succession: facts 4",
+   "in the rows, facts.succession: facts 5"
+  ],
+  "link is back": [
+   "in the rows, links.rows: the link from docs/guides/repair-codes to docs/guides/copying-a-pattern",
+   "in the rows, links.rows: the link from docs/guides/repair-codes to docs/guides/gallery-loans"
+  ]
+ }
+}

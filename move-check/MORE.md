@@ -16,7 +16,7 @@ The report goes to standard output, and its first line is the answer: `NOTHING L
 
 The last lines of the report say how long each part took. The engine is built once for each commit.
 
-`NEW` needs the result of an earlier release, one file for each in `releases/`. Those of 0.60.897.0 and 0.60.898.0 come with it. To keep another, copy `release.json` from the result folder there, under the name of its version. It is written only when nothing was left open.
+`NEW` needs the result of an earlier release, one file for each in `releases/`. Those of 0.60.897.0, 0.60.898.0 and 0.60.899.0 come with it. To keep another, copy `release.json` from the result folder there, under the name of its version. It is written only when nothing was left open.
 
 What it makes outside the result folder it deletes. Two things come from others and may stay: Bun can keep its cache of this tool in `~/.bun`, because it writes that before the first line of the tool runs. And GBrain makes a folder `gbi-…` in `/tmp` (`/private/tmp` on a Mac) when a brain's path is too long for a socket. An earlier version left two on a Mac, each with one lock file. This tool can't tell them from those of a brain of yours, so it leaves them alone.
 

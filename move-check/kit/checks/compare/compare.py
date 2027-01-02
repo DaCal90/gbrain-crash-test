@@ -4,7 +4,7 @@ For release-proof.ts: --check "compare=python3 -I -B checks/compare/compare.py".
 Two new brains take the same steps. `trip` moves to the Rust engine and comes back, `stay` never leaves the old one: what is wrong in both isn't the move's.
 Both are asked the same at five moments, only with commands that both engines have. The recording goes to FILE, and judge.py says of each difference whether something is lost.
 It asks what checks/told doesn't: links, timeline dates, how a page arrived, which pages are marked private and what is said on them, tags that look like something else, and tags, links and facts that somebody took away or named by mistake. One page is saved by an agent over MCP, because gbrain keeps its links apart from those of `gbrain put`. Everything in these brains is made up."""
-import argparse, contextlib, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time, uuid
+import argparse, contextlib, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time, unicodedata, uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +16,7 @@ E = os.environ
 GUIDE = {'save_dates': "When it was changed on the Rust engine isn't brought along yet"}
 
 QUICK = bool(E.get('COMPARE_QUICK'))   # the release check of move-check.ts
-ACCENT, GONE = 'people/zoë-brandt', 'companies/south-mill-old'
+ACCENT, ACCENT_SAYS, GONE = 'people/zoë-brandt', 'Zoë Brandt paints the tails.', 'companies/south-mill-old'
 PATIENCE = 300   # seconds for one save that gbrain has accepted: longer than any that was seen, and the run still ends
 
 # A page with links to two people who have no page yet. One gets hers before the move, the other after it. An old brain connects such a link at its next `gbrain dream`. On the Rust engine nobody looks for it again.
@@ -42,12 +42,20 @@ CLOSED, CLOSED_HAS = 'notes/dye-day', (['colour'], [('2025-06-07', 'forty tails 
 # Tags that YAML or a command line could read as something else.
 ODD, ODD_TAGS = 'products/label-kite', ['2026', '007', 'true', 'été', 'C++', 'red, blue', "it's"]
 # An agent replaces a fact and gives the number of one about something else. docs/protocol/MEMORY_VERBS_v1.md refuses that, so the fact goes on.
+# Since 0.60.898.0 the Rust engine ends it all the same, and its answer says which fact and about which page (docs/reference/engines-internals.md, `replaced_fact_of_another`). Said so, it is gbrain's own rule and nobody loses it unawares. Without that word it is a fault.
+NAMED = 'named by mistake, for a fact about something else'
 PACKING, MISTAKEN, MISTAKE = 'notes/packing', 'Orders are packed on Monday.', 'The barrel is oiled on Tuesday.'
 # A fact whose row somebody struck out by hand, and that is saved again later. The old row says nothing of what took its place, so the move may take it for a private one. The valid one has the same words and is still everybody's, also once its page is saved again.
 AGAIN, SAID_AGAIN = 'notes/pier', 'The pier is closed on Sundays.'
 
 class Cannot(Exception):
     """gbrain says by name that this engine doesn't have the command."""
+
+def named_in(answer, beside, slug):
+    """The pages that gbrain names where it says that it doesn't have `slug`: in its answer, or in the lines `Error` and `Fix` beside it. Its guides and its source files are no pages."""
+    def words(v): return ' '.join(words(i) for k, i in v.items() if not k.startswith('docs')) if isinstance(v, dict) else ' '.join(map(words, v)) if isinstance(v, list) else str(v)
+    same = lambda t: unicodedata.normalize('NFC', t); text = re.sub(r'\w+://\S+', ' ', same(' '.join([words(answer), *re.findall(r'(?m)^(?:Error|Fix)\b.*$', beside)])))
+    return [n for n in dict.fromkeys(m.rstrip('.-').removesuffix('.md') for m in re.findall(r'(?<![\w/.~-])[\w.-]+(?:/[\w.-]+)+', text)) if n.casefold() != same(slug).casefold()]
 
 def page(title, kind, text, tags=(), days=(), date=None):
     head = [f'title: {title}', f'type: {kind}', *([f'date: {date}'] if date else []), *([f"tags: [{', '.join(tags)}]"] if tags else [])]
@@ -74,11 +82,22 @@ WORDS = {  # the sentences of the facts, by what the case is
 }
 CHAIN = ['The workshop opens at seven.', 'The workshop opens at eight.', 'The workshop opens at nine.']; CHAIN_RUST = ['The shop closes at five.', 'The shop closes at six.', 'The shop closes at half past six.']; OLD_PAIR = ['Reels hold sixty metres.', 'Reels hold eighty metres.']
 
+def ended(said, fact, page, new_page):
+    """Whether gbrain says itself, in its answer to a save, that exactly this fact of exactly this page has ended. It names both in the sentence of its notice, or in fields of their own. The new fact and its page may be named too. A word about any other fact or page says nothing about this one."""
+    for n in said.get('notices') or []:
+        if not isinstance(n, dict) or n.get('code') != 'replaced_fact_of_another': continue
+        why = str(n.get('why') or ''); field = lambda *names: [str(n[k]) for k in names if isinstance(n.get(k), (str, int))]
+        # On the Rust engine the number of a fact looks like 0ffed94f-2a9b82. A word after "fact" without a digit is none, unless it is the very one.
+        facts = {v for v in (*re.findall(r'(?i)\bfact #?([\w-]+)', why), *field('fact', 'fact_id', 'id', 'replaced'), str(said.get('replaced'))) if v == fact or re.fullmatch(r'(?=.*\d)[\w-]+', v)}
+        pages = {p.rstrip('.').removesuffix('.md') for p in (*re.findall(r'[\w.-]+(?:/[\w.-]+)+', why), *field('page', 'slug', 'entity', 'about'))}
+        if facts-({str(said.get('id'))}-{fact}) == {fact} and pages-{new_page} == {page}: return True
+    return False
+
 class Side:
     def __init__(self, name, tree, engine, server):
         self.name, self.tree, self.engine, self.server = name, tree, engine, server
         self.home = Path(tempfile.mkdtemp(prefix=f'compare-{name}-')); (self.home/'tmp').mkdir(); self.base = f"crashtest_{E.get('MOVE_CHECK_NUMBER', 'alone')}_compare_{os.getpid()}_{name}_test"
-        self.cases, self.looks, self.back, self.broke, self.notes = {}, [], None, None, []
+        self.cases, self.looks, self.back, self.broke, self.notes, self.told = {}, [], None, None, [], set()
         self.env = {'PATH': E['PATH'], 'HOME': str(self.home), 'GBRAIN_HOME': str(self.home), 'TMPDIR': str(self.home/'tmp'), 'TZ': 'UTC', 'NO_COLOR': '1', 'GBRAIN_SEARCH_ARMS': 'keyword', 'GBRAIN_RUST_NEXT_BIN': engine, 'GIT_CONFIG_GLOBAL': '/dev/null', **({'BUN_RUNTIME_TRANSPILER_CACHE_PATH': C} if (C := E.get('BUN_RUNTIME_TRANSPILER_CACHE_PATH')) else {})}
     def hide(self, t): return t.replace(self.server or '\0', 'DATABASE').replace(str(self.home), 'HOME').replace(self.engine, 'GBRAIN_ENGINE')
     def run(self, *a, text='', until=None):
@@ -90,7 +109,7 @@ class Side:
             try: found = json.JSONDecoder().raw_decode(p.stdout[m.start():])[0]; break
             except ValueError: pass
         if isinstance(found, dict) and found.get('code') == 'engine_capability_missing': raise Cannot(a[0])
-        if p.returncode: raise RuntimeError(self.hide(f"{' '.join(a)[:120]} ended with {p.returncode}: {(p.stdout+p.stderr).strip()[-500:]}"))
+        if p.returncode: x = RuntimeError(self.hide(f"{' '.join(a)[:120]} ended with {p.returncode}: {(p.stdout+p.stderr).strip()[-500:]}")); x.answer, x.beside, x.whole = found, p.stderr, p.stdout+p.stderr; raise x
         return found if found is not None else {}
     # Saves
     def put(self, slug, text): self.run('put', slug, '--force', '--json', text=text)
@@ -147,6 +166,7 @@ class Side:
     def tags(self, name, slug, *want): self.case('tags', name, ['tags', slug], sorted(want))
     def fact(self, name, text, there): self.case('facts', name, ['fact', text], 1 if there else 0)
     def replaced(self, name, *chain): self.case('replacements', name, ['chain', *chain], [*[[t, n] for t, n in zip(chain, chain[1:])], [chain[-1], None]])
+    def first_saved_there(self): self.case('pages', f'{ACCENT}, first saved on the Rust engine', ['name', ACCENT, ACCENT_SAYS], 'it opens')
     # Questions, with commands that both engines have
     def answers(self):
         seen, agents = {}, {}
@@ -172,6 +192,25 @@ class Side:
                 except RuntimeError as x:
                     if 'page_not_found' in str(x): return "it isn't there"
                     raise
+            if kind == 'name':
+                # Two things are right: the page opens by the name that it was saved with, or gbrain names another page, which opens and has the text that was saved. What can't be read is an error here, and then nobody knows.
+                def at(slug):
+                    try: got = self.run('get', slug, '--include-content', '--json')
+                    except RuntimeError as x:
+                        said = getattr(x, 'answer', None)
+                        if isinstance(said, dict) and 'page_not_found' in (said.get('code'), said.get('error')): return None, named_in(said, x.beside, slug)
+                        raise
+                    if not isinstance(got, dict) or not isinstance(got.get('content'), str): raise RuntimeError(f"gbrain's answer to `get {slug}` can't be read")
+                    return 'it opens' if re.sub(r'\A---\n.*?\n---\n', '', got['content'], count=1, flags=re.S).strip() == arg[1] else 'it has another text', []
+                own, names = at(arg[0]); others, unread = [], None
+                if own: return own
+                for other in names:
+                    try: there = at(other)[0]
+                    except Exception as x: unread = x; continue
+                    if there == 'it opens': return there
+                    others.append(f'{other}, which gbrain names, '+('has another text' if there else "isn't there either"))
+                if unread: raise unread
+                return ', and '.join(["it isn't there", *others])
             if kind == 'tags': return sorted(once('get', arg[0]).get('tags') or [])
             if kind == 'tagged': return sorted(p['slug'] for p in once('list', '--tag', arg[0]))
             if kind == 'fact': return sum(f['fact'] == arg[0] for f in every())
@@ -184,7 +223,7 @@ class Side:
             raise KeyError(kind)
         out = []
         for (subject, name), (question, want) in self.cases.items():
-            one = {'subject': subject, 'case': name, 'ask': question, 'want': want}
+            one = {'subject': subject, 'case': name, 'ask': question, 'want': want, **({'told': 'replaced_fact_of_another'} if (subject, name) in self.told else {})}
             try: one['got'] = ask(*question)
             except Cannot as x: one['cannot'] = str(x)
             except Exception as x: one['error'] = self.hide(f'{type(x).__name__}: {x}')[:300]
@@ -229,7 +268,7 @@ class Side:
         self.days('timeline of a page that is closed on Rust only', CLOSED, ('2025-06-07', 'forty tails were dyed')); self.tags('of a page that is closed on Rust only', CLOSED, 'colour'); self.case('links', 'from a page that is closed on Rust only', ['from', 'people/wren-oakley'], [CLOSED])
         self.put(ODD, page('Label Kite', 'product', 'It has many labels.', [json.dumps(t, ensure_ascii=False) for t in ODD_TAGS])); self.tags('that look like something else', ODD, *ODD_TAGS)
         for t in ODD_TAGS: self.case('tags', f'list --tag "{t}"', ['tagged', t], [ODD])
-        self.put(PACKING, page('Packing', 'note', 'How orders leave the workshop.')); self.remember(MISTAKEN, entity=PACKING); self.fact('named by mistake, for a fact about something else', MISTAKEN, True)
+        self.put(PACKING, page('Packing', 'note', 'How orders leave the workshop.')); self.remember(MISTAKEN, entity=PACKING); self.fact(NAMED, MISTAKEN, True)
         self.put(AGAIN, page('Pier', 'note', 'Where the kites are tried.')); self.remember(SAID_AGAIN, entity=AGAIN); self.change(AGAIN, f'| {SAID_AGAIN} |', f'| ~~{SAID_AGAIN}~~ |'); self.remember(SAID_AGAIN, entity=AGAIN); self.case('facts', 'struck out by hand once and saved again', ['who', SAID_AGAIN], 'world')
         self.run('timeline-add', 'people/wren-oakley', '2026-06-07', 'Wren taught the first class', '--json')
         for t in ('festival', 'festival-extra'): self.run('tag', 'products/lantern-kite', t)
@@ -277,9 +316,11 @@ class Side:
         self.remember(CHAIN_RUST[0], entity='companies/cord-works')
         for old, new in zip(CHAIN_RUST, CHAIN_RUST[1:]): self.remember(new, '--replaces', self.id(old), entity='companies/cord-works')
         self.replaced('both on Rust', *CHAIN_RUST)
-        try: self.remember(MISTAKE, '--replaces', self.id(MISTAKEN), entity='products/pocket-kite')
+        try:
+            number = self.id(MISTAKEN); said = self.remember(MISTAKE, '--replaces', number, entity='products/pocket-kite')
+            if ended(said, number, PACKING, 'products/pocket-kite'): self.told.add(('facts', NAMED))
         except RuntimeError as x:
-            if 'replaces_entity_mismatch' not in str(x) and 'replaces_cross_page' not in str(x): raise
+            if not re.search('replaces_entity_mismatch|replaces_cross_page', getattr(x, 'whole', str(x))): raise
         self.change(AGAIN, 'Where the kites are tried.', 'Where the kites are tried in spring.')
         name, one = LINKED_LATER; self.made_from(name, *one)
         # The Rust engine takes a tag away that goes from the header, as somebody asked. The old one keeps it, moved or not, and `gbrain engine back` names that page.
@@ -319,7 +360,7 @@ class Side:
         # An agent asks for what its owner marked private.
         self.case('private marks', 'a page that its owner marked private, asked for by an agent', ['agent', 'notes/bank-letter'], 'closed to an agent')
         if self.name == 'trip': self.run('engine', 'move', '--to', str(self.home/'rust'), '--json', '--leave-out', 'proposals')
-        self.work(); self.put(ACCENT, page('Zoë Brandt', 'person', 'Zoë Brandt paints the tails.')); self.case('pages', f'{ACCENT}, first saved on the Rust engine', ['opens', ACCENT, 'Zoë Brandt paints the tails.'], 'it opens')
+        self.work(); self.put(ACCENT, page('Zoë Brandt', 'person', ACCENT_SAYS)); self.first_saved_there()
         self.case('pages', 'a page that was deleted on Rust and restored', ['opens', 'products/lantern-kite', 'The lamp was fitted by'], 'it opens'); self.run('delete', GONE, '--expected-revision', self.run('get', GONE, '--json')['revision'], '--json'); self.case('pages', f'{GONE}, deleted on Rust', ['opens', GONE, 'is on the quay'], "it isn't there")
         if self.name == 'trip': b = self.run('engine', 'back', '--json'); self.back = {'held': [f"{h.get('name')}: {h.get('how')}" for h in (b.get('brought_back') or {}).get('held') or []]}
         self.cases = {k: v for k, v in self.cases.items() if k[0] in ('pages', 'facts', 'dates', 'tags', 'replacements', 'private marks') or v[0][0] == 'edges'}   # and the links that somebody made by hand, which stand in no text. The rest is for --full

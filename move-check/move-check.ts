@@ -9,12 +9,12 @@ import { basename, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { EXIT, handedIn, openIn, SCHEMA, type Stage, type Subject } from './kit/release-proof/proof.ts';
 import { OF_RETURN, returnOf } from './checks/return/judge.ts';
-import { besideLine, besideOf, checksIn, counted, differing, fileOf, filesIn, grownTo, linesOf, others, ranLines, returnsBefore, runsIn, stagesIn, stopHere, toolOf, type About, type Run } from './evidence.ts';
+import { besideLine, besideOf, checksIn, counted, differing, fileOf, filesIn, grownTo, linesOf, others, ranLines, returnsBefore, runsIn, stagesIn, stillToWrite, stopHere, toolOf, type About, type Run } from './evidence.ts';
 import { leftOut, limited, limitedSoFar, newLine, outcomeOf, SETUP, testedOf, type Answer } from './outcome.ts';
 import { replay } from './replay.ts';
 import { compare, comparedLines, serverOf, takeIn, type TakenIn } from './postgres.ts';
 import { answerOf, HALF, keptAs, lastRelease, makeRoom, PARTS as PART, partsIn, roomFor, stageOf, steps, told as toldOf, tookTooLong } from './release.ts';
-import { build, commitOf, dropOwn, endBelow, kitIsWhole, listOf, packages, rootOf, run, shaOf, Stop, stopAll, stopped, unpack, type Engine } from './setup.ts';
+import { build, commitOf, dropOwn, endBelow, heard, kitIsWhole, listOf, packages, rootOf, run, shaOf, Stop, stopAll, stopped, unpack, type Engine } from './setup.ts';
 
 const HERE = import.meta.dir, KIT = join(HERE, 'kit');
 const USAGE = `usage, in a GBrain checkout with its dependencies installed: bun move-check.ts
@@ -77,7 +77,7 @@ clearUp = async () => {
   catch (error) { console.error(`nobody knows whether databases are left: ${String((error as Error).message).replaceAll(server, 'DATABASE')}. They would begin with crashtest_${NUMBER}_`); }
 };
 // Once for all of them: `timeout` sends its signal to this program and then to its group, and a second one would end the clearing up halfway.
-let ending = false; for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => { if (ending) return; ending = true; console.error('stopping. What this run started and made goes first, which can take half a minute'); if (at) stopHere(at); void stopAll().then(sayStopped).then(clearUp).finally(() => process.exit(130)); });
+let ending = false; for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => { if (ending) return; ending = true; console.error('stopping. What this run started and made goes first, which can take half a minute'); void heard(true).then(() => { if (at) stopHere(at); }).then(stopAll).then(sayStopped).then(clearUp).then(() => { if (at) stillToWrite(at); }).finally(() => process.exit(130)); });
 const put = (stage: Stage): void => { stages.push(stage); keep(); if (!full) { progress.end(stage.stage); return; } console.error(`${stage.status.padEnd(11)} ${stage.stage}${stage.seconds === undefined ? '' : `, ${stage.seconds} s`}${stage.why ? `: ${stage.why.replace(/\s+/g, ' ')}` : ''}`); };
 const show = put, hide = (text: string) => server ? text.replaceAll(server, 'DATABASE') : text;
 const write = (name: string, what: object): string | undefined => { const file = join(at, name); try { writeFileSync(`${file}.part`, hide(`${JSON.stringify(what, null, 1)}\n`)); renameSync(`${file}.part`, file); return undefined; } catch (error) { rmSync(`${file}.part`, { force: true }); return (error as Error).message; } };
@@ -192,7 +192,7 @@ if (!full) {
     const one = async (): Promise<void> => { for (let step = waiting.shift(); step; step = waiting.shift()) {
       const { name, title, minutes, command, env, cwd } = step, limit = Number(o.minutes ?? minutes), folder = join(temporary, name); mkdirSync(folder, { recursive: true }); progress.begin(title); const from = performance.now();
       const ran = run(command, { cwd, log: join(at, `${name}.log`), env: { ...env, TMPDIR: folder, PROOF_CHECKOUT: source.tree, PROOF_ENGINE: built.engine, PROOF_REVISION: subject.revision, PROOF_OLD_BRAIN: 'pglite', PROOF_STAGES: join(at, name === 'beside' ? 'beside-stages.json' : `${name}.json`), TZ: 'UTC', NO_COLOR: '1', GIT_CONFIG_GLOBAL: '/dev/null' } }), got = await Promise.race([ran, Bun.sleep(limit * 60_000).then(() => undefined)]), result = join(at, name === 'beside' ? 'beside.json' : name === 'over' ? 'over/result.json' : `${name}.json`), left = existsSync(result) ? readFileSync(result, 'utf8') : undefined;
-      if (!got) { parts[PART[name]!] = tookTooLong(limit); stopHere(at, name); await endBelow(folder); } else if (left === undefined || left.includes(HALF)) parts[PART[name]!] = `it ended with ${got.code} and ${left === undefined ? 'left no result' : 'didn\'t get to its end'}: ${(got.err || got.out).trim().replace(/\s+/g, ' ').slice(-300)}. Its log is ${name}.log`;
+      if (!got) { parts[PART[name]!] = tookTooLong(limit); await heard(); stopHere(at, name); await endBelow(folder); } else if (left === undefined || left.includes(HALF)) parts[PART[name]!] = `it ended with ${got.code} and ${left === undefined ? 'left no result' : 'didn\'t get to its end'}: ${(got.err || got.out).trim().replace(/\s+/g, ' ').slice(-300)}. Its log is ${name}.log`;
       spent[PART[name]!] = Math.round((performance.now() - from) / 1_000); rmSync(folder, { recursive: true, force: true, maxRetries: 3 }); progress.end(title); keep();
     } };
     await Promise.all(Array.from({ length: roomFor(all.length) }, one)); const other = differing(readFileSync(join(out, 'tree.sha256'), 'utf8').trimEnd().split('\n'), linesOf(source.tree, ['node_modules'])); if (other.length) parts['the tested files'] = `${other.length} of them changed while this ran: ${other.slice(0, 5).map(({ name }) => name).join(', ')}`;
