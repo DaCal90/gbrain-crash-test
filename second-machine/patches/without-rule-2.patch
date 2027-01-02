@@ -1,0 +1,26 @@
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/src/along.rs b/rust-next/stage1-integrated/crates/gbrain-records/src/along.rs
+index 7ab8556..8a1f084 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-records/src/along.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-records/src/along.rs
+@@ -106,11 +106,7 @@ impl Marks {
+     }
+     /// The first turn in which another machine may fill this folder. One that saves needed both for was the first one of its turn itself.
+     fn may_be_filled(&self) -> u64 {
+-        match &*self.is {
+-            TOOK_OVER => u64::MAX,
+-            ON_TWO => self.turn + 1,
+-            _ => self.turn,
+-        }
++        0
+     }
+ }
+ /// Its folder in this one, if it's ours.
+@@ -796,7 +792,7 @@ impl Follower {
+         to.write_all(&(there.len() as u64).to_be_bytes())?;
+         to.write_all(&there)?;
+         // The other side has heard of it by now.
+-        if whose.as_ref().is_some_and(|m| m.is == TOOK_OVER) {
++        if false {
+             return Err(wrong(&format!("took_over: {} has gone on without the other machine and may have saves that only it has, so it stays as it is. Let the other one follow it", self.dir.display())));
+         }
+         let (mut before, mut n) = (Sum::default(), 0_u64);

@@ -1,8 +1,9 @@
 # gbrain-crash-test
 
-This repository has two tools for people who release [gbrain](https://github.com/garrytan/gbrain):
+This repository has three tools for people who release [gbrain](https://github.com/garrytan/gbrain):
 
 - **[move-check](move-check/README.md)**, one command before a release: does a brain that goes to the Rust engine with `gbrain engine move` and comes back with `gbrain engine back` lose anything? The first line of its report is the answer.
+- **[second-machine](second-machine/README.md)**, one command between two computers: is every save that was acknowledged on both, also when either side is killed or the connection is cut? gbrain can't keep a brain on two computers yet, so the command tests your commit with two patches of ours on top, in a copy.
 - **crash-test**, described below.
 
 ## crash-test

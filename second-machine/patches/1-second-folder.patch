@@ -1,0 +1,984 @@
+diff --git a/rust-next/stage1-integrated/crates/gbrain-git/src/mirror.rs b/rust-next/stage1-integrated/crates/gbrain-git/src/mirror.rs
+index 782ed2d..4d3f2ac 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-git/src/mirror.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-git/src/mirror.rs
+@@ -176,13 +176,38 @@ impl Mirror {
+     pub fn has_commit(&self, commit: &str) -> bool {
+         self.folders().any(|at| has(&at, commit))
+     }
+-    /// Takes in what `b` needs, and these commits too, under a name of its own.
+-    pub fn take(&self, b: &Branch, also: &[String], name: &str) -> Result<()> {
++    fn made(&self, b: &Branch) -> Result<PathBuf> {
+         let to = self.folder(&b.format);
+         if !to.join("HEAD").exists() {
+             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&to)?;
+             output(git(&to).args(["init", "-q", "--bare", "--shared=0600", "--template=", &format!("--object-format={}", b.format), "."]), b"")?;
+         }
++        Ok(to)
++    }
++    /// The same as `take` for a mirror on another machine: what one that has the commits `there` lacks of these. Empty if that's nothing.
++    pub fn pack(b: &Branch, also: &[String], there: &BTreeSet<String>) -> Result<Vec<u8>> {
++        let all = b.all(also);
++        if all.iter().all(|c| there.contains(*c)) {
++            return Ok(Vec::new());
++        }
++        let mut wanted: String = all.iter().map(|c| format!("{c}\n")).collect();
++        for c in there.iter().filter(|c| has(&b.at, c)) {
++            wanted += &format!("^{c}\n");
++        }
++        output(git(&b.at).args(["pack-objects", "-q", "--revs", "--thin", "--delta-base-offset", "--stdout"]), wanted.as_bytes())
++    }
++    /// Takes in what `pack` gave.
++    pub fn unpack(&self, b: &Branch, also: &[String], pack: &[u8], name: &str) -> Result<()> {
++        let to = self.made(b)?;
++        if !pack.is_empty() {
++            output(git(&to).args(["index-pack", "--stdin", "--fix-thin"]), pack)?;
++        }
++        let refs: String = b.all(also).iter().enumerate().map(|(n, c)| format!("update {KEPT}/{name}/{n} {c}\n")).collect();
++        output(git(&to).args(["update-ref", "--stdin"]), refs.as_bytes()).map(drop)
++    }
++    /// Takes in what `b` needs, and these commits too, under a name of its own.
++    pub fn take(&self, b: &Branch, also: &[String], name: &str) -> Result<()> {
++        let to = self.made(b)?;
+         let all = b.all(also);
+         if all.is_empty() {
+             return Ok(());
+diff --git a/rust-next/stage1-integrated/crates/gbrain-query/src/backup.rs b/rust-next/stage1-integrated/crates/gbrain-query/src/backup.rs
+index d9493b4..610a2a0 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-query/src/backup.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-query/src/backup.rs
+@@ -6,6 +6,7 @@ use crate::records::Records;
+ use gbrain_git::mirror::{Branch, Mirror, checkout_of, has, has_lost_its_tip, how_to_fill, size_of};
+ use gbrain_records::LOGS;
+ use gbrain_records::access::Caller;
++use gbrain_records::along::{COMMITS, FOLLOWS, NOT_WHOLE, ON_TWO, REPOSITORIES};
+ use gbrain_records::backup::{Forgotten, Gone, Living, put_back};
+ use gbrain_records::backups::{Backups, Folder, Kept, Made, Of, Room, Run, is_name, is_no_room};
+ use gbrain_records::beside::{NAME as NOT_IN_GIT, RESTORED_AS};
+@@ -40,9 +41,11 @@ const PIECE: usize = 64 << 10;
+ const RESTORING: &str = "restoring";
+ 
+ /// Whatever a brain's folder has beside these is taken as it is. The store, its log and `not-in-git` go in as one moment, the index by itself, and the
+-/// repositories as commits. The rest is a running engine's.
+-const NOT_AS_A_FILE: [&str; 13] =
+-    ["records.redb", LOGS[0], LOGS[1], NOT_IN_GIT, RESTORED_AS, SEARCH, FILES, "lock", RESTORING, "engine.sock", "engine.log", ".engine", ".room"];
++/// repositories as commits. The rest is a running engine's, or about another machine that has the brain too, which a restored one hasn't.
++const NOT_AS_A_FILE: [&str; 18] = [
++    "records.redb", LOGS[0], LOGS[1], NOT_IN_GIT, RESTORED_AS, SEARCH, FILES, "lock", RESTORING, "engine.sock", "engine.log", ".engine", ".room", ON_TWO, NOT_WHOLE,
++    FOLLOWS, COMMITS, REPOSITORIES,
++];
+ 
+ /// What the brain says of a backup. Only what a restore can't find out itself.
+ #[derive(Debug, Serialize, Deserialize)]
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/src/along.rs b/rust-next/stage1-integrated/crates/gbrain-records/src/along.rs
+new file mode 100644
+index 0000000..9bf932f
+--- /dev/null
++++ b/rust-next/stage1-integrated/crates/gbrain-records/src/along.rs
+@@ -0,0 +1,671 @@
++//! A second folder, on another machine, that gets every change of the brain's files in the order in which it was made here.
++//!
++//! Wherever that ends, the folder there is as this one would be if the process had died at that write. A start gets over that anyway, so whoever takes
++//! over opens the folder like any brain, and nothing has to be repaired or replayed in a way of its own.
++//!
++//! That goes for what `Io` writes: the store, its log and `not-in-git`. The commits of the repositories go in the same line, each before the store hears
++//! of it. Otherwise the store there could be at a commit that Git doesn't have, and the source would stop with `older_copy` until somebody brings it.
++//!
++//! The host sees to the search index and its own lists, and to the connection: nothing here is encrypted, and nobody is asked who he is.
++
++use crate::disk::{Io, open_private, sync_dir};
++use gbrain_git::mirror::{Branch, Mirror};
++use serde::{Deserialize, Serialize};
++use sha2::{Digest, Sha256};
++use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
++use std::borrow::Cow;
++use std::fs::File;
++use std::io::{self, BufReader, BufWriter, Read, Write};
++use std::net::{Shutdown, TcpStream};
++use std::os::unix::fs::{FileExt, MetadataExt};
++use std::os::unix::net::UnixStream;
++use std::path::{Path, PathBuf};
++use std::sync::{Arc, Condvar, Mutex, MutexGuard};
++
++/// How much of a file is compared, and sent, at once.
++const PIECE: usize = 1 << 20;
++/// So much may wait to be sent. Then the next write waits as well.
++const MOST_WAITING: usize = 64 << 20;
++const HEAD: usize = 19;
++/// Each of these says which brain it's about. This one is in the other folder as long as that isn't a whole brain: while it's being filled, or catches
++/// up after a pause.
++pub const NOT_WHOLE: &str = "not-whole";
++/// This one is there for good.
++pub const FOLLOWS: &str = "follows";
++/// It's in this folder as long as a save needs both machines. The other one may have taken over since, so such a brain isn't opened alone.
++pub const ON_TWO: &str = "on-two-machines";
++fn mark(dir: &Path, name: &str, brain: &str) -> io::Result<()> {
++    let f = open_private(&dir.join(name))?;
++    f.set_len(0)?;
++    f.write_all_at(brain.as_bytes(), 0)?;
++    f.sync_all()?;
++    sync_dir(dir)
++}
++/// Asked before anything in the folder is opened or made.
++pub(crate) fn may_open(dir: &Path, on_two: bool) -> crate::store::Result<()> {
++    if dir.join(NOT_WHOLE).exists() {
++        return crate::store::refuse("not_whole: this folder follows a brain on another machine and doesn't have all of it yet");
++    }
++    if !on_two && dir.join(ON_TWO).exists() {
++        return crate::store::refuse(format!(
++            "on_two_machines: another machine has this brain too and may have taken over. Open it there, or start it here with that one. If that one is gone for good, delete {}",
++            dir.join(ON_TWO).display()
++        ));
++    }
++    Ok(())
++}
++
++/// In the other folder: the commits of all repositories in one, and what is needed to make each of them again.
++pub const COMMITS: &str = "commits";
++pub const REPOSITORIES: &str = "repositories";
++
++/// A repository of the brain, and commits it needs beside its branch.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++pub struct Repository {
++    pub branch: Branch,
++    pub also: Vec<String>,
++}
++impl Repository {
++    fn commits(&self) -> BTreeSet<String> {
++        let b = &self.branch;
++        b.commit.iter().chain(b.known.values()).chain(&self.also).cloned().collect()
++    }
++}
++/// By the folder of its checkout and its branch.
++type Repositories = BTreeMap<String, Repository>;
++
++/// A connection that can be read and written at the same time.
++pub trait Line: Read + Write + Send + Sized + 'static {
++    fn twin(&self) -> io::Result<Self>;
++    fn hang_up(&self);
++}
++macro_rules! line {
++    ($($t:ty),*) => {$( impl Line for $t {
++        fn twin(&self) -> io::Result<Self> {
++            self.try_clone()
++        }
++        fn hang_up(&self) {
++            let _ = self.shutdown(Shutdown::Both);
++        }
++    } )*};
++}
++line!(TcpStream, UnixStream);
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Step {
++    /// The first one: which brain it is.
++    Of(String),
++    /// An empty file of this name, in the place of any that is there.
++    Make(String),
++    Write(String, u64, Vec<u8>),
++    Resize(String, u64),
++    Sync(String),
++    Rename(String, String),
++    Remove(String),
++    /// What a repository is like now, and the pack with the commits that are new.
++    Commits(Box<Repository>, Vec<u8>),
++    /// From here on the folder there is as this one was at some moment.
++    Whole,
++    /// Changes nothing. Its answer says that everything before it is there.
++    Ask,
++}
++impl Step {
++    fn parts(&self) -> (u8, &str, u64, Cow<'_, [u8]>) {
++        let none = Cow::Borrowed(&[][..]);
++        match self {
++            Self::Of(brain) => (10, brain, 0, none),
++            Self::Make(n) => (1, n, 0, none),
++            Self::Write(n, at, data) => (2, n, *at, data.into()),
++            Self::Resize(n, len) => (3, n, *len, none),
++            Self::Sync(n) => (4, n, 0, none),
++            Self::Rename(from, to) => (5, from, 0, to.as_bytes().into()),
++            Self::Remove(n) => (6, n, 0, none),
++            Self::Whole => (7, "", 0, none),
++            Self::Ask => (8, "", 0, none),
++            Self::Commits(r, pack) => {
++                let r = serde_json::to_vec(r).expect("it has names only");
++                (9, "", r.len() as u64, [&r[..], pack].concat().into())
++            }
++        }
++    }
++}
++
++type Sum = [u8; 16];
++fn short(h: Sha256) -> Sum {
++    h.finalize()[..16].try_into().expect("16 of 32 bytes")
++}
++/// Each step says by its checksum which one it follows, so none is left out or taken twice.
++fn pack(step: &Step, before: &mut Sum) -> Vec<u8> {
++    let (kind, name, at, data) = step.parts();
++    let mut b = Vec::with_capacity(HEAD + name.len() + data.len() + 16);
++    b.push(kind);
++    b.extend(u16::try_from(name.len()).expect("a short name").to_be_bytes());
++    b.extend(at.to_be_bytes());
++    b.extend((data.len() as u64).to_be_bytes());
++    b.extend(name.as_bytes());
++    b.extend(&*data);
++    *before = short(Sha256::new_with_prefix(*before).chain_update(&b));
++    b.extend(&*before);
++    b
++}
++fn wrong(why: &str) -> io::Error {
++    io::Error::new(io::ErrorKind::InvalidData, why)
++}
++fn unpack(from: &mut impl Read, before: &mut Sum) -> io::Result<Step> {
++    let mut head = [0; HEAD];
++    from.read_exact(&mut head)?;
++    let n = |at: usize| u64::from_be_bytes(head[at..at + 8].try_into().expect("8 bytes"));
++    let name = usize::from(u16::from_be_bytes([head[1], head[2]]));
++    let len = usize::try_from(n(11)).ok().filter(|n| *n < 1 << 32).ok_or_else(|| wrong("a step that is too long"))?;
++    let mut rest = vec![0; name + len + 16];
++    from.read_exact(&mut rest)?;
++    let (body, sum) = rest.split_at(name + len);
++    if short(Sha256::new_with_prefix(*before).chain_update(head).chain_update(body)) != *sum {
++        return Err(wrong("a step is damaged, or doesn't follow the one before it"));
++    }
++    before.copy_from_slice(sum);
++    let text = |b: &[u8]| String::from_utf8(b.to_vec()).map_err(|_| wrong("a name that is no text"));
++    let (name, data) = (text(&body[..name])?, &body[name..]);
++    Ok(match head[0] {
++        1 => Step::Make(name),
++        2 => Step::Write(name, n(3), data.to_vec()),
++        3 => Step::Resize(name, n(3)),
++        4 => Step::Sync(name),
++        5 => Step::Rename(name, text(data)?),
++        6 => Step::Remove(name),
++        7 => Step::Whole,
++        8 => Step::Ask,
++        9 => {
++            let (r, pack) = usize::try_from(n(3)).ok().and_then(|n| data.split_at_checked(n)).ok_or_else(|| wrong("a step that is cut off"))?;
++            Step::Commits(serde_json::from_slice(r)?, pack.to_vec())
++        }
++        10 => Step::Of(name),
++        _ => return Err(wrong("an unknown step")),
++    })
++}
++
++/// The sums of a file's pieces, by its name.
++type Sums = HashMap<String, Vec<Sum>>;
++#[derive(Default, Serialize, Deserialize)]
++struct There {
++    files: Sums,
++    repositories: Repositories,
++}
++fn key(b: &Branch) -> String {
++    format!("{} {}", b.at.display(), b.name)
++}
++fn git_failed(e: gbrain_git::Error) -> io::Error {
++    match e {
++        gbrain_git::Error::Io(e) => e,
++        e => io::Error::other(e.to_string()),
++    }
++}
++fn piece(f: &File, n: u64) -> io::Result<Vec<u8>> {
++    let (mut b, mut have) = (vec![0; PIECE], 0);
++    while have < PIECE {
++        match f.read_at(&mut b[have..], n * PIECE as u64 + have as u64)? {
++            0 => break,
++            more => have += more,
++        }
++    }
++    b.truncate(have);
++    Ok(b)
++}
++fn goes_along(name: &str) -> bool {
++    use crate::beside::{NAME, RESTORED_AS};
++    crate::log::FILES.contains(&name) || ["records.redb", "records.new", NAME, "not-in-git.new", RESTORED_AS].contains(&name)
++}
++fn files(dir: &Path) -> io::Result<Vec<String>> {
++    let mut out = Vec::new();
++    for f in std::fs::read_dir(dir)? {
++        let f = f?;
++        let name = f.file_name().into_string().unwrap_or_default();
++        if goes_along(&name) && f.file_type()?.is_file() {
++            out.push(name);
++        }
++    }
++    out.sort();
++    Ok(out)
++}
++
++struct State {
++    /// What the file with this inode is called here, and which files the other folder has.
++    names: HashMap<u64, String>,
++    has: HashSet<String>,
++    waiting: VecDeque<Vec<u8>>,
++    bytes: usize,
++    before: Sum,
++    /// How many steps there have been, and how many of them the other side has on its disk.
++    made: u64,
++    there: u64,
++    /// The step a confirmed save waited for last.
++    needed: u64,
++    /// The step at which the other folder is a whole brain. A save before that is confirmed without it.
++    whole: Option<u64>,
++    over: Option<String>,
++}
++
++/// This side of it.
++pub struct Along {
++    dir: PathBuf,
++    /// A save is confirmed once both machines have it on disk. If not, the other one may lack the last ones.
++    both: bool,
++    /// A change is made here and put in the line in one go, so the other folder never gets two in another order.
++    state: Mutex<State>,
++    moved: Condvar,
++    /// The repositories as the other side has them once it has all steps.
++    repositories: Mutex<Repositories>,
++}
++impl std::fmt::Debug for Along {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "Along({})", self.dir.display())
++    }
++}
++impl Along {
++    /// `io` is that of the brain in `dir`, which may be in use. What the other folder lacks is sent by a thread of its own. `first` says with `commits`
++    /// which repositories there are, and is called before the other folder is a whole brain.
++    pub fn start(dir: &Path, brain: u128, io: &Io, to: impl Line, both: bool, first: impl FnOnce(&Self) -> io::Result<()> + Send + 'static) -> io::Result<Arc<Self>> {
++        let mut from = BufReader::new(to.twin()?);
++        let There { files: sums, repositories } = read_there(&mut from)?;
++        let state = State {
++            names: HashMap::new(),
++            has: sums.keys().cloned().collect(),
++            waiting: VecDeque::new(),
++            bytes: 0,
++            before: Sum::default(),
++            made: 0,
++            there: 0,
++            needed: 0,
++            whole: None,
++            over: None,
++        };
++        let brain = format!("{brain:032x}");
++        if both {
++            mark(dir, ON_TWO, &brain)?;
++        }
++        let me = Arc::new(Self { dir: dir.canonicalize()?, both, state: Mutex::new(state), moved: Condvar::new(), repositories: repositories.into() });
++        Self::put(&mut me.state.lock().unwrap(), &Step::Of(brain));
++        // Waits for the writes that are under way. Every later one goes along.
++        *io.along.write().unwrap() = Some(me.clone());
++        let (sends, hears, fills) = (me.clone(), me.clone(), me.clone());
++        std::thread::spawn(move || {
++            let done = sends.send(&to);
++            to.hang_up();
++            sends.ends(done);
++        });
++        std::thread::spawn(move || {
++            let done = hears.hear(&mut from);
++            hears.ends(done);
++        });
++        std::thread::spawn(move || {
++            if let Err(e) = first(&fills).and_then(|()| fills.fill(&sums)) {
++                fills.ends(Err(e));
++            }
++        });
++        Ok(me)
++    }
++    fn ends(&self, how: io::Result<()>) {
++        let why = how.map_or_else(|e| e.to_string(), |()| "it was told to end".into());
++        self.state.lock().unwrap().over.get_or_insert(why);
++        self.moved.notify_all();
++    }
++    /// The other side keeps what it has. Later saves are made without it.
++    pub fn end(&self) {
++        self.ends(Ok(()));
++    }
++    fn send<L: Line>(&self, to: &L) -> io::Result<()> {
++        let mut to = BufWriter::with_capacity(PIECE, to.twin()?);
++        loop {
++            let mut s = self.state.lock().unwrap();
++            while s.waiting.is_empty() && s.over.is_none() {
++                s = self.moved.wait(s).unwrap();
++            }
++            if s.over.is_some() {
++                return Ok(());
++            }
++            let some = std::mem::take(&mut s.waiting);
++            drop(s);
++            for b in some {
++                to.write_all(&b)?;
++                self.state.lock().unwrap().bytes -= b.len();
++                self.moved.notify_all();
++            }
++            to.flush()?;
++        }
++    }
++    fn hear(&self, from: &mut impl Read) -> io::Result<()> {
++        loop {
++            let mut n = [0; 8];
++            from.read_exact(&mut n)?;
++            self.state.lock().unwrap().there = u64::from_be_bytes(n);
++            self.moved.notify_all();
++        }
++    }
++    /// Before the store hears of a commit in this folder's repository.
++    pub fn commits(&self, root: &Path, branch: &str, commit: &str) -> io::Result<()> {
++        // One at a time, because each pack builds on the one before it.
++        let mut all = self.repositories.lock().unwrap();
++        let branch = Branch::of(root, branch).map_err(git_failed)?;
++        let key = key(&branch);
++        let before = all.get(&key).map(Repository::commits).unwrap_or_default();
++        let also = Some(commit.to_owned()).filter(|c| branch.commit.as_ref() != Some(c));
++        let new = Repository { branch, also: also.into_iter().collect() };
++        if all.get(&key) == Some(&new) {
++            return Ok(());
++        }
++        let pack = Mirror::pack(&new.branch, &new.also, &before).map_err(git_failed)?;
++        Self::put(&mut self.room(), &Step::Commits(new.clone().into(), pack));
++        self.moved.notify_all();
++        all.insert(key, new);
++        Ok(())
++    }
++    /// Sends the pieces that differ. Each is read and put in the line in one go, so it's never older than a change that went before it.
++    fn fill(&self, sums: &Sums) -> io::Result<()> {
++        for name in files(&self.dir)? {
++            let Ok(f) = File::open(self.dir.join(&name)) else { continue };
++            let known = sums.get(&name);
++            let mut s = self.room();
++            // It may have gone, or got another name, since the folder was read. Then those steps are in the line.
++            let Some(name) = self.name(&mut s, &f)? else { continue };
++            Self::put(&mut s, &Step::Resize(name, f.metadata()?.len()));
++            drop(s);
++            for n in 0.. {
++                let b = piece(&f, n)?;
++                if b.is_empty() {
++                    break;
++                }
++                let at = usize::try_from(n).expect("a 64-bit machine");
++                if known.and_then(|k| k.get(at)) == Some(&short(Sha256::new_with_prefix(&b))) {
++                    continue;
++                }
++                let mut s = self.room();
++                let Some(name) = self.name(&mut s, &f)? else { break };
++                let b = piece(&f, n)?;
++                Self::put(&mut s, &Step::Write(name, n * PIECE as u64, b));
++                drop(s);
++                self.moved.notify_all();
++            }
++            let mut s = self.room();
++            if let Some(name) = self.name(&mut s, &f)? {
++                Self::put(&mut s, &Step::Sync(name));
++            }
++        }
++        let mut s = self.room();
++        s.whole = Some(Self::put(&mut s, &Step::Whole));
++        drop(s);
++        self.moved.notify_all();
++        Ok(())
++    }
++    /// Once there is room for one more.
++    fn room(&self) -> MutexGuard<'_, State> {
++        let mut s = self.state.lock().unwrap();
++        while s.bytes > MOST_WAITING && s.over.is_none() {
++            s = self.moved.wait(s).unwrap();
++        }
++        s
++    }
++    fn put(s: &mut State, step: &Step) -> u64 {
++        if s.over.is_none() {
++            let b = pack(step, &mut s.before);
++            s.bytes += b.len();
++            s.waiting.push_back(b);
++        }
++        // Also if nobody gets it any more, so a save that needs it says so.
++        s.made += 1;
++        s.made
++    }
++    /// What this file is called in the brain's folder, or `None` if it isn't there, like a backup elsewhere. The other folder has one of that name then.
++    fn name(&self, s: &mut State, f: &File) -> io::Result<Option<String>> {
++        let ino = f.metadata()?.ino();
++        let is = |n: &str| std::fs::symlink_metadata(self.dir.join(n)).is_ok_and(|m| m.ino() == ino);
++        if let Some(n) = s.names.get(&ino).filter(|n| is(n)) {
++            return Ok(Some(n.clone()));
++        }
++        let Some(name) = files(&self.dir)?.into_iter().find(|n| is(n)) else {
++            return Ok(None);
++        };
++        s.names.retain(|_, n| *n != name);
++        s.names.insert(ino, name.clone());
++        if s.has.insert(name.clone()) {
++            Self::put(s, &Step::Make(name.clone()));
++        }
++        Ok(Some(name))
++    }
++    /// Makes a change of a file here and puts it in the line. The number of its step, or 0 if the file isn't one of the brain's.
++    pub(crate) fn change(&self, f: &File, make: impl FnOnce() -> io::Result<()>, step: impl FnOnce(String) -> Step) -> io::Result<u64> {
++        let mut s = self.room();
++        make()?;
++        let name = self.name(&mut s, f)?;
++        let n = name.map_or(0, |name| Self::put(&mut s, &step(name)));
++        drop(s);
++        self.moved.notify_all();
++        Ok(n)
++    }
++    fn is_here(&self, at: &Path) -> Option<String> {
++        let name = at.file_name()?.to_str().filter(|n| goes_along(n))?;
++        (at.parent()?.canonicalize().ok()? == self.dir).then(|| name.into())
++    }
++    pub(crate) fn rename(&self, new: &Path, at: &Path) -> io::Result<()> {
++        let mut s = self.room();
++        std::fs::rename(new, at)?;
++        if let (Some(from), Some(to)) = (self.is_here(new), self.is_here(at)) {
++            s.names.retain(|_, n| *n != to);
++            s.names.values_mut().filter(|n| **n == from).for_each(|n| n.clone_from(&to));
++            s.has.remove(&from);
++            s.has.insert(to.clone());
++            Self::put(&mut s, &Step::Rename(from, to));
++        }
++        drop(s);
++        self.moved.notify_all();
++        Ok(())
++    }
++    pub(crate) fn remove(&self, at: &Path) -> io::Result<()> {
++        let mut s = self.room();
++        std::fs::remove_file(at)?;
++        if let Some(name) = self.is_here(at) {
++            s.names.retain(|_, n| *n != name);
++            if s.has.remove(&name) {
++                Self::put(&mut s, &Step::Remove(name));
++            }
++        }
++        drop(s);
++        self.moved.notify_all();
++        Ok(())
++    }
++    /// Before something is confirmed that needs this step, or all there are by now: waits until the other side has it on disk.
++    pub fn wait(&self, step: Option<u64>) -> io::Result<()> {
++        let mut s = self.state.lock().unwrap();
++        if !self.both || s.whole.is_none_or(|w| step.is_some_and(|n| n < w)) {
++            return Ok(());
++        }
++        let step = step.unwrap_or_else(|| Self::put(&mut s, &Step::Ask));
++        self.moved.notify_all();
++        s.needed = s.needed.max(step);
++        while s.there < step {
++            if let Some(why) = &s.over {
++                return Err(io::Error::other(format!("the other machine doesn't have it: {why}")));
++            }
++            s = self.moved.wait(s).unwrap();
++        }
++        Ok(())
++    }
++    /// How many steps there have been, how many the other side has on its disk, and which one a confirmed save waited for last.
++    pub fn how_far(&self) -> (u64, u64, u64) {
++        let s = self.state.lock().unwrap();
++        (s.made, s.there, s.needed)
++    }
++    /// Until the other folder is a whole brain. `false` if it ended first.
++    pub fn until_whole(&self) -> bool {
++        let mut s = self.state.lock().unwrap();
++        loop {
++            if s.whole.is_some_and(|w| s.there >= w) {
++                return true;
++            }
++            if s.over.is_some() {
++                return false;
++            }
++            s = self.moved.wait(s).unwrap();
++        }
++    }
++}
++
++fn read_there(from: &mut impl Read) -> io::Result<There> {
++    let mut len = [0; 8];
++    from.read_exact(&mut len)?;
++    let len = usize::try_from(u64::from_be_bytes(len)).ok().filter(|n| *n < 1 << 30);
++    let mut b = vec![0; len.ok_or_else(|| wrong("a list that is too long"))?];
++    from.read_exact(&mut b)?;
++    serde_json::from_slice(&b).map_err(io::Error::other)
++}
++
++/// The other side: a folder that nobody can open as a brain while it follows.
++pub struct Follower {
++    dir: PathBuf,
++    io: Arc<Io>,
++    open: HashMap<String, File>,
++    _only: File,
++}
++impl Follower {
++    /// In an empty folder, or one that followed before, or the one of a brain that another machine has taken over. `follow` leaves any other as it is.
++    pub fn new(dir: &Path, io: Arc<Io>) -> crate::store::Result<Self> {
++        let only = crate::store::only_one(dir)?;
++        Ok(Self { dir: dir.canonicalize()?, io, open: HashMap::new(), _only: only })
++    }
++    /// Follows until the other side is gone. What it has confirmed since this was whole is here then, and whoever drops this can open the brain.
++    pub fn follow(&mut self, mut to: impl Line) -> io::Result<()> {
++        let whose = self.whose()?;
++        let mut sums = Sums::new();
++        for name in files(&self.dir)? {
++            let f = File::open(self.dir.join(&name))?;
++            let mut all = Vec::new();
++            for n in 0.. {
++                let b = piece(&f, n)?;
++                if b.is_empty() {
++                    break;
++                }
++                all.push(short(Sha256::new_with_prefix(&b)));
++            }
++            sums.insert(name, all);
++        }
++        let mut from = BufReader::with_capacity(PIECE, to.twin()?);
++        let there = serde_json::to_vec(&There { files: sums, repositories: repositories(&self.dir)? })?;
++        to.write_all(&(there.len() as u64).to_be_bytes())?;
++        to.write_all(&there)?;
++        let (mut before, mut n) = (Sum::default(), 0_u64);
++        loop {
++            let step = match unpack(&mut from, &mut before) {
++                Err(e) if matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset) => return Ok(()),
++                step => step?,
++            };
++            n += 1;
++            match (&step, n) {
++                (Step::Of(brain), 1) if whose.as_ref().is_none_or(|w| w == brain) => {}
++                (Step::Of(_), 1) => return Err(wrong("another_brain: this folder has another brain than the one that is to be copied here, and stays as it is")),
++                (Step::Of(_), _) | (_, 1) => return Err(wrong("it doesn't say first which brain it is")),
++                _ => {}
++            }
++            self.make(&step)?;
++            if matches!(step, Step::Sync(_) | Step::Whole | Step::Ask) && to.write_all(&n.to_be_bytes()).is_err() {
++                return Ok(());
++            }
++        }
++    }
++    /// Which brain this folder is known to have. Without a mark, a file with the name of one of ours is somebody else's, or has saves that only it has.
++    fn whose(&self) -> io::Result<Option<String>> {
++        for name in [NOT_WHOLE, FOLLOWS, ON_TWO] {
++            let at = self.dir.join(name);
++            if at.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 32) {
++                let brain = std::fs::read_to_string(at)?;
++                if u128::from_str_radix(&brain, 16).is_ok() {
++                    return Ok(Some(brain));
++                }
++            }
++        }
++        for f in std::fs::read_dir(&self.dir)? {
++            let name = f?.file_name().into_string().unwrap_or_default();
++            if goes_along(&name) || [NOT_WHOLE, FOLLOWS, ON_TWO, COMMITS, REPOSITORIES].contains(&&*name) {
++                return Err(wrong(&format!("not_empty: {} has a {name} and isn't known to follow a brain, so it stays as it is. Name an empty folder", self.dir.display())));
++            }
++        }
++        Ok(None)
++    }
++    fn file(&mut self, name: &str) -> io::Result<&File> {
++        if !goes_along(name) {
++            return Err(wrong("a name that no file of a brain has"));
++        }
++        if !self.open.contains_key(name) {
++            let at = self.dir.join(name);
++            // A link would lead to a file that isn't in this folder.
++            if at.symlink_metadata().is_ok_and(|m| !m.is_file()) {
++                return Err(wrong(&format!("not_a_file: {} is a link or a folder, and stays as it is", at.display())));
++            }
++            self.open.insert(name.into(), open_private(&at)?);
++        }
++        Ok(&self.open[name])
++    }
++    pub fn make(&mut self, step: &Step) -> io::Result<()> {
++        let io = self.io.clone();
++        match step {
++            Step::Of(brain) => {
++                // Until it has caught up, it's of no moment there was.
++                mark(&self.dir, NOT_WHOLE, brain)?;
++                mark(&self.dir, FOLLOWS, brain)?;
++                if self.dir.join(ON_TWO).exists() {
++                    std::fs::remove_file(self.dir.join(ON_TWO))?;
++                }
++                sync_dir(&self.dir)
++            }
++            Step::Make(n) => {
++                io.resize(self.file(n)?, 0)?;
++                sync_dir(&self.dir)
++            }
++            Step::Write(n, at, data) => io.write(self.file(n)?, *at, data),
++            Step::Resize(n, len) => io.resize(self.file(n)?, *len),
++            Step::Sync(n) => io.sync(self.file(n)?),
++            Step::Rename(from, to) => {
++                self.file(to)?;
++                self.file(from)?;
++                let f = self.open.remove(from).expect("it's open");
++                self.open.insert(to.clone(), f);
++                io.put_in_place(&self.dir.join(from), &self.dir.join(to))
++            }
++            Step::Remove(n) => {
++                self.file(n)?;
++                self.open.remove(n);
++                io.remove(&self.dir.join(n))?;
++                sync_dir(&self.dir)
++            }
++            Step::Whole => {
++                let mark = self.dir.join(NOT_WHOLE);
++                if mark.exists() {
++                    std::fs::remove_file(mark)?;
++                }
++                sync_dir(&self.dir)
++            }
++            Step::Ask => Ok(()),
++            Step::Commits(r, pack) => {
++                let mut all = repositories(&self.dir)?;
++                let key = key(&r.branch);
++                mirror(&self.dir).unpack(&r.branch, &r.also, pack, &gbrain_git::hash(key.as_bytes())).map_err(git_failed)?;
++                all.insert(key, (**r).clone());
++                let new = self.dir.join("repositories.new");
++                let f = open_private(&new)?;
++                f.set_len(0)?;
++                f.write_all_at(&serde_json::to_vec(&all)?, 0)?;
++                f.sync_all()?;
++                std::fs::rename(new, self.dir.join(REPOSITORIES))?;
++                sync_dir(&self.dir)
++            }
++        }
++    }
++}
++/// The repositories that a folder that followed has, by where they were on the other machine. `Mirror::give` makes each of them again.
++pub fn repositories(dir: &Path) -> io::Result<Repositories> {
++    match std::fs::read(dir.join(REPOSITORIES)) {
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Repositories::new()),
++        all => Ok(serde_json::from_slice(&all?)?),
++    }
++}
++pub fn mirror(dir: &Path) -> Mirror {
++    Mirror::new(&dir.join(COMMITS))
++}
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/src/disk.rs b/rust-next/stage1-integrated/crates/gbrain-records/src/disk.rs
+index ee0b571..c85fa50 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-records/src/disk.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-records/src/disk.rs
+@@ -1,5 +1,6 @@
+-//! Every write of the store and its log goes through here, so that tests can count it, stop it and take it back.
++//! Every write of the store and its log goes through here, so that tests can count it, stop it and take it back, and another folder can get it too.
+ 
++use crate::along::{Along, Step};
+ use redb::{BackendError, StorageBackend};
+ use std::collections::HashMap;
+ use std::fs::{File, OpenOptions};
+@@ -8,7 +9,7 @@ use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+ use std::path::Path;
+ use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering::Relaxed};
+ use std::sync::mpsc::{Receiver, Sender};
+-use std::sync::{Arc, Mutex};
++use std::sync::{Arc, Mutex, RwLock};
+ 
+ /// Counts what reaches the disk. For tests, `fail_after` makes every later write, resize or sync fail, as if the process had died there.
+ /// With `keep_unsynced` on, `power_loss` takes back writes that no sync has covered.
+@@ -25,6 +26,8 @@ pub struct Io {
+     /// Tells a test when a held commit is about to be synced, and waits for its answer.
+     pub pause: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+     unsynced: Mutex<Option<Unsynced>>,
++    /// Another folder that gets every change as well. A change holds this while it's made, so `Along::start` waits for those under way.
++    pub(crate) along: RwLock<Option<Arc<Along>>>,
+ }
+ 
+ type Unsynced = HashMap<u64, (File, Vec<Undo>)>;
+@@ -49,6 +52,7 @@ impl Default for Io {
+             tear: AtomicU8::new(0),
+             pause: Mutex::default(),
+             unsynced: Mutex::default(),
++            along: RwLock::default(),
+         }
+     }
+ }
+@@ -74,15 +78,44 @@ impl Io {
+         self.remember(file, offset, data.len() as u64, data, 0)?;
+         self.bytes.fetch_add(data.len() as u64, Relaxed);
+         self.writes.fetch_add(1, Relaxed);
+-        file.write_all_at(data, offset)
++        self.make(file, || file.write_all_at(data, offset), |n| Step::Write(n, offset, data.into()))?;
++        Ok(())
++    }
++    /// The number of its step, for `Along::wait`. 0 if it goes nowhere else.
++    fn make(&self, file: &File, change: impl FnOnce() -> io::Result<()>, step: impl FnOnce(String) -> Step) -> io::Result<u64> {
++        match &*self.along.read().unwrap() {
++            Some(along) => along.change(file, change, step),
++            None => change().map(|()| 0),
++        }
+     }
+     pub fn sync(&self, file: &File) -> io::Result<()> {
++        self.sync_here(file).map(drop)
++    }
++    /// Also on the other machine, if there is one that a save waits for.
++    pub fn sync_both(&self, file: &File) -> io::Result<()> {
++        let step = self.sync_here(file)?;
++        self.wait(Some(step))
++    }
++    /// See `Along::wait`.
++    pub fn wait(&self, step: Option<u64>) -> io::Result<()> {
++        let along = self.along.read().unwrap().clone();
++        along.map_or(Ok(()), |a| a.wait(step))
++    }
++    /// See `Along::commits`.
++    pub fn commits(&self, root: &Path, branch: &str, commit: &str) -> io::Result<()> {
++        let along = self.along.read().unwrap().clone();
++        along.map_or(Ok(()), |a| a.commits(root, branch, commit))
++    }
++    fn sync_here(&self, file: &File) -> io::Result<u64> {
+         self.step()?;
+         self.syncs.fetch_add(1, Relaxed);
+         if let Some(all) = self.unsynced.lock().unwrap().as_mut() {
+             all.remove(&file.metadata()?.ino());
+         }
+-        file.sync_data()
++        // Both disks take it in at the same time.
++        let step = self.make(file, || Ok(()), Step::Sync)?;
++        file.sync_data()?;
++        Ok(step)
+     }
+     /// Also after a file has grown or shrunk.
+     pub fn sync_all(&self, file: &File) -> io::Result<()> {
+@@ -92,7 +125,10 @@ impl Io {
+     /// Puts a whole file in place of another, or of none.
+     pub fn put_in_place(&self, new: &Path, at: &Path) -> io::Result<()> {
+         self.step()?;
+-        std::fs::rename(new, at)?;
++        match &*self.along.read().unwrap() {
++            Some(along) => along.rename(new, at)?,
++            None => std::fs::rename(new, at)?,
++        }
+         self.step()?;
+         sync_dir(
+             at.parent()
+@@ -104,7 +140,14 @@ impl Io {
+         self.step()?;
+         let old = file.metadata()?.len();
+         self.remember(file, len.min(old), old.saturating_sub(len), &[], len)?;
+-        file.set_len(len)
++        self.make(file, || file.set_len(len), |n| Step::Resize(n, len))?;
++        Ok(())
++    }
++    pub fn remove(&self, at: &Path) -> io::Result<()> {
++        match &*self.along.read().unwrap() {
++            Some(along) => along.remove(at),
++            None => std::fs::remove_file(at),
++        }
+     }
+     pub fn keep_unsynced(&self) {
+         *self.unsynced.lock().unwrap() = Some(HashMap::new());
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/src/engine.rs b/rust-next/stage1-integrated/crates/gbrain-records/src/engine.rs
+index 4a76aa7..9c6a0aa 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-records/src/engine.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-records/src/engine.rs
+@@ -1,5 +1,6 @@
+ //! A brain's store and the log in front of it. A save is confirmed once the log has it on disk; the store's file catches up twice a second.
+ 
++use crate::along;
+ use crate::beside::{self, AllWaiting, Beside, Held, left_in_git, took};
+ use crate::disk::Io;
+ use crate::files::{self, Head, OnDisk, Pages, Went};
+@@ -34,6 +35,8 @@ pub struct Options {
+     pub answers_kept: u64,
+     /// For a brain that follows Git: what reads its files. Such a brain is made, and made again, by `rebuild`.
+     pub pages: Option<Arc<dyn Pages>>,
++    /// The host starts `Along` with the other machine before anybody saves.
++    pub on_two: bool,
+ }
+ impl Default for Options {
+     fn default() -> Self {
+@@ -44,6 +47,7 @@ impl Default for Options {
+             every: Some(Duration::from_millis(500)),
+             answers_kept: 250_000,
+             pages: None,
++            on_two: false,
+         }
+     }
+ }
+@@ -113,10 +117,12 @@ impl Engine {
+     }
+ 
+     pub fn with(dir: &Path, o: &Options) -> Result<Self> {
++        along::may_open(dir, o.on_two)?;
+         Self::on(Store::open_with(dir, o.cache_bytes, o.io.clone())?, dir, o)
+     }
+     /// `None` if there is no store here, or one that was begun and never finished. In a big brain a store takes long to open, so this looks and opens in one.
+     pub fn if_whole(dir: &Path, o: &Options) -> Result<Option<Self>> {
++        along::may_open(dir, o.on_two)?;
+         let store = Store::if_whole(dir, o.cache_bytes, o.io.clone())?;
+         store.map(|s| Self::on(s, dir, o)).transpose()
+     }
+@@ -309,6 +315,8 @@ impl Inner {
+                 self.write_beside(to)
+                     .inspect_err(|_| self.stopped.store(true, SeqCst))?;
+             }
++            // Also if somebody else wrote it: this isn't confirmed before the other machine has it too.
++            (self.store.io.wait(None)).inspect_err(|_| self.stopped.store(true, SeqCst))?;
+         }
+         if is_purge {
+             answer["still_in"] = STILL_IN.as_slice().into();
+@@ -773,6 +781,7 @@ impl Inner {
+             self.write_beside(to)
+                 .inspect_err(|_| self.stopped.store(true, SeqCst))?;
+         }
++        (self.store.io.wait(None)).inspect_err(|_| self.stopped.store(true, SeqCst))?;
+         Ok(done)
+     }
+ 
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/src/lib.rs b/rust-next/stage1-integrated/crates/gbrain-records/src/lib.rs
+index 2ac89bd..d09a52c 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-records/src/lib.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-records/src/lib.rs
+@@ -7,6 +7,7 @@
+ #![forbid(unsafe_code)]
+ 
+ pub mod access;
++pub mod along;
+ pub mod backup;
+ pub mod backups;
+ pub mod beside;
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/src/log.rs b/rust-next/stage1-integrated/crates/gbrain-records/src/log.rs
+index eef9a8c..f388b40 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-records/src/log.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-records/src/log.rs
+@@ -222,7 +222,7 @@ impl Log {
+         b.extend(body);
+         b.resize(b.len().next_multiple_of(BLOCK), 0);
+         self.io.write(&self.files[at.file], at.pos, &b)?;
+-        self.io.sync(&self.files[at.file])?;
++        self.io.sync_both(&self.files[at.file])?;
+         at.pos += b.len() as u64;
+         at.last = seq;
+         let file = at.file;
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/src/rebuild.rs b/rust-next/stage1-integrated/crates/gbrain-records/src/rebuild.rs
+index 618a1a6..2f465b5 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-records/src/rebuild.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-records/src/rebuild.rs
+@@ -53,7 +53,7 @@ impl Rebuild {
+             if Store::is_whole(dir, o.cache_bytes)? {
+                 return Ok(None);
+             }
+-            std::fs::remove_file(rows_in(dir))?;
++            o.io.remove(&rows_in(dir))?;
+         }
+         let there = Beside::read(&dir.join(NAME))?;
+         let logs = log::FILES.iter().filter(|f| dir.join(f).exists()).count();
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/src/store.rs b/rust-next/stage1-integrated/crates/gbrain-records/src/store.rs
+index a16a26d..5a29287 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-records/src/store.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-records/src/store.rs
+@@ -785,7 +785,7 @@ pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
+ /// Makes an empty file with all tables, and a salt and number of its own.
+ pub(crate) fn make(at: &Path, io: &Arc<Io>, salt: &[u8; 32], instance: u128) -> Result<Database> {
+     if at.exists() {
+-        std::fs::remove_file(at)?;
++        io.remove(at)?;
+     }
+     let file = Shared(Arc::new(Backend::new(open_private(at)?, io.clone())));
+     let db = Database::builder().create_with_backend(file)?;
+diff --git a/rust-next/stage1-integrated/crates/gbrain-sources/src/work.rs b/rust-next/stage1-integrated/crates/gbrain-sources/src/work.rs
+index 8ad9824..922429a 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-sources/src/work.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-sources/src/work.rs
+@@ -575,6 +575,8 @@ impl Inner {
+ 
+     /// The store goes from one commit to another, and looks at each edit of others by itself.
+     fn follow(&self, s: &Source, at: Option<&str>, to: &str) -> Result<()> {
++        // Another machine that has this brain too gets the commit first.
++        self.engine.store.io.commits(&s.place.root, &s.place.branch, to)?;
+         let Some(at) = at else {
+             return self.follow_one(s, None, to, By::Others);
+         };

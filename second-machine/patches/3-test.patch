@@ -1,0 +1,279 @@
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/tests/on_two_machines.rs b/rust-next/stage1-integrated/crates/gbrain-records/tests/on_two_machines.rs
+new file mode 100644
+index 0000000..d4ce3d2
+--- /dev/null
++++ b/rust-next/stage1-integrated/crates/gbrain-records/tests/on_two_machines.rs
+@@ -0,0 +1,273 @@
++//! One brain on two machines: a save that somebody was told is safe is never lost, whichever of the two dies, and when. The first four tests each show one
++//! case in small. The last one kills real processes. `ROUNDS=100` does that more often.
++
++use common::*;
++use gbrain_records::along::{Along, Follower, ON_TWO};
++use gbrain_records::engine::{Engine, Options};
++use gbrain_records::store::{Error, Result};
++use serde_json::{Value, json};
++use std::io::{BufRead, BufReader, Read, Write};
++use std::net::Shutdown;
++use std::os::unix::net::{UnixListener, UnixStream};
++use std::path::Path;
++use std::process::{Child, Command, Stdio};
++use std::sync::{Arc, Mutex};
++use std::thread::{JoinHandle, sleep};
++use std::time::{Duration, Instant};
++
++mod common;
++
++fn options(on_two: bool) -> Options {
++    Options { log_bytes: 128 << 10, io: Arc::default(), on_two, ..quiet() }
++}
++/// As a host does that knows of the other machine.
++fn first(dir: &Path) -> Engine {
++    Engine::with(dir, &options(true)).unwrap()
++}
++/// As somebody does who has only this folder.
++fn alone(dir: &Path) -> Result<Engine> {
++    Engine::with(dir, &options(false))
++}
++fn save(e: &Engine, slug: &str) -> Result<Value> {
++    e.commit(&put(slug, json!({})), Some(slug))
++}
++fn has(e: &Engine, slug: &str) -> bool {
++    e.store.snapshot().unwrap().unchecked().page_at("s", slug).unwrap().is_some()
++}
++type Follows = JoinHandle<std::io::Result<()>>;
++/// The folder `two` follows the brain `e` in `one`, until `most` bytes have gone over. Then the line breaks.
++fn line(one: &Path, e: &Engine, two: &Path, most: u64) -> (std::io::Result<Arc<Along>>, Follows) {
++    let ((a, a2), (b, b2)) = (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
++    let two = two.to_owned();
++    let follows = std::thread::spawn(move || Follower::new(&two, Arc::default()).unwrap().follow(b2));
++    let (mut answers, mut back) = (b.try_clone().unwrap(), a2.try_clone().unwrap());
++    std::thread::spawn(move || std::io::copy(&mut answers, &mut back));
++    std::thread::spawn(move || {
++        let _ = std::io::copy(&mut (&a2).take(most), &mut &b);
++        let _ = (a2.shutdown(Shutdown::Both), b.shutdown(Shutdown::Both));
++    });
++    (Along::start(one, e.store.id(), &e.store.io, a, true, |_| Ok(())), follows)
++}
++/// Until the other folder has everything and the line is closed.
++fn bring_together(one: &Path, e: &Engine, two: &Path) {
++    let (along, follows) = line(one, e, two, u64::MAX);
++    let along = along.unwrap();
++    assert!(along.until_whole());
++    along.end();
++    follows.join().unwrap().unwrap();
++}
++/// Both machines have the brain with the page `a`, and both are off.
++fn both_have_it(name: &str) -> Dir {
++    let dir = Dir::new(name);
++    let e = first(&dir.at("one"));
++    e.commit(&open_source("s"), None).unwrap();
++    save(&e, "a").unwrap();
++    bring_together(&dir.at("one"), &e, &dir.at("two"));
++    dir
++}
++
++/// Rule 1. The first machine starts again, and the second isn't there yet.
++#[test]
++fn a_save_is_confirmed_only_once_the_second_machine_has_it() {
++    let dir = both_have_it("two-confirm");
++    let e = first(&dir.at("one"));
++    let is_confirmed = save(&e, "b").is_ok();
++    // It dies, and the second one takes over.
++    drop(e);
++    let other = alone(&dir.at("two")).unwrap();
++    assert!(!is_confirmed || has(&other, "b"), "confirmed by the first machine, and the one that takes over doesn't have it");
++}
++
++/// Rule 2. The second has taken over and has saves of its own. Then both start again as they were set up.
++#[test]
++fn a_machine_of_an_older_turn_never_writes_over_a_newer_one() {
++    let dir = both_have_it("two-turns");
++    let (one, two) = (dir.at("one"), dir.at("two"));
++    save(&alone(&two).unwrap(), "b").unwrap();
++    let e = first(&one);
++    let (along, follows) = line(&one, &e, &two, u64::MAX);
++    if let Ok(along) = along {
++        along.until_whole();
++        along.end();
++    }
++    let _ = follows.join().unwrap();
++    assert!(has(&alone(&two).unwrap(), "b"), "the first machine has written its old brain over the one that took over, and a confirmed save is gone from both");
++}
++
++/// Rule 3. The line breaks while the second catches up, and then the disk of the first is gone.
++#[test]
++fn a_machine_that_was_catching_up_still_has_the_brain_it_had() {
++    for most in [100, 1_000, 10_000] {
++        let dir = both_have_it(&format!("two-catches-up-{most}"));
++        let (one, two) = (dir.at("one"), dir.at("two"));
++        let e = first(&one);
++        let (along, follows) = line(&one, &e, &two, most);
++        assert!(!along.unwrap().until_whole());
++        let _ = follows.join().unwrap();
++        drop(e);
++        std::fs::remove_dir_all(&one).unwrap();
++        let other = alone(&two).unwrap_or_else(|e| panic!("both had the confirmed save, and now nobody can open a brain that has it: {e}"));
++        assert!(has(&other, "a"));
++    }
++}
++
++/// The first machine dies when it has written a save and the second hasn't. After a restart readers see that page there. Nobody was told that it's safe.
++/// Once the two are together it's on both, or on neither if the second has taken over.
++#[test]
++fn a_save_that_nobody_was_told_of_is_on_both_in_the_end_or_on_neither() {
++    for takes_over in [false, true] {
++        let dir = both_have_it(&format!("two-unconfirmed-{takes_over}"));
++        let (one, two) = (dir.at("one"), dir.at("two"));
++        let e = first(&one);
++        let (a, b) = UnixStream::pair().unwrap();
++        let (there, b2) = (two.clone(), b.try_clone().unwrap());
++        let follows = std::thread::spawn(move || Follower::new(&there, Arc::default()).unwrap().follow(b2));
++        assert!(Along::start(&one, e.store.id(), &e.store.io, a, true, |_| Ok(())).unwrap().until_whole());
++        // From here on the second hears nothing, and the first doesn't notice.
++        b.shutdown(Shutdown::Read).unwrap();
++        follows.join().unwrap().unwrap();
++        assert!(matches!(save(&e, "b"), Err(Error::Storage(_))));
++        drop(e);
++        let (e, other) = if takes_over { (alone(&two).unwrap(), &one) } else { (first(&one), &two) };
++        assert_eq!(has(&e, "b"), !takes_over);
++        bring_together(if takes_over { &two } else { &one }, &e, other);
++        drop(e);
++        for at in [&one, &two] {
++            let _ = std::fs::remove_file(at.join(ON_TWO));
++            assert_eq!(has(&alone(at).unwrap(), "b"), !takes_over);
++        }
++    }
++}
++
++// ---- Real processes, and real kills.
++
++const CHILD: &str = "RECORDS_TWO_MACHINES_CHILD";
++fn say(s: &str) {
++    let mut o = std::io::stdout().lock();
++    writeln!(o, "\n{s}").unwrap();
++    o.flush().unwrap();
++}
++/// Opens the brain, and three people save. It looks for the other machine all the time.
++fn leads(dir: &Path, door: &Path, run: &str) {
++    let e = Engine::with(dir, &Options { every: Some(Duration::from_millis(10)), ..options(true) }).unwrap();
++    std::thread::scope(|s| {
++        for t in 0..3 {
++            let e = &e;
++            s.spawn(move || {
++                for n in 0.. {
++                    let slug = format!("r{run}-{t}-{n}");
++                    loop {
++                        match e.commit(&put_text(&slug, json!({}), &"filler ".repeat(n * 37 % 300)), Some(&slug)) {
++                            Ok(_) => break,
++                            Err(Error::Refused(_)) => sleep(Duration::from_millis(1)),
++                            // Only a new start knows more.
++                            Err(_) => std::process::exit(3),
++                        }
++                    }
++                    say(&format!("saved {slug}"));
++                    sleep(Duration::from_millis(if n < 20 { 0 } else { 15 }));
++                }
++            });
++        }
++        loop {
++            sleep(Duration::from_millis(2));
++            let Ok(to) = UnixStream::connect(door) else { continue };
++            if let Ok(along) = Along::start(dir, e.store.id(), &e.store.io, to, true, |_| Ok(()))
++                && along.until_whole()
++            {
++                say("whole");
++                while along.wait(None).is_ok() {
++                    sleep(Duration::from_millis(2));
++                }
++            }
++        }
++    });
++}
++fn follows(dir: &Path, door: &Path) {
++    let _ = std::fs::remove_file(door);
++    let (door, mut f) = (UnixListener::bind(door).unwrap(), Follower::new(dir, Arc::default()).unwrap());
++    while let Ok((line, _)) = door.accept() {
++        let _ = f.follow(line);
++    }
++}
++struct Runs(Child, JoinHandle<()>, Arc<Mutex<Vec<String>>>);
++impl Runs {
++    fn start(dir: &Dir, what: &str, me: &str, run: usize) -> Self {
++        let mut c = Command::new(std::env::current_exe().unwrap())
++            .args(["killed_at_any_moment", "--nocapture"])
++            .env(CHILD, format!("{what} {} {} {run}", dir.at(me).display(), dir.at("door").display()))
++            .stdout(Stdio::piped())
++            .stderr(Stdio::null())
++            .spawn()
++            .unwrap();
++        let (out, said) = (BufReader::new(c.stdout.take().unwrap()).lines(), Arc::<Mutex<Vec<String>>>::default());
++        let all = said.clone();
++        Self(c, std::thread::spawn(move || out.map_while(std::result::Result::ok).for_each(|l| all.lock().unwrap().push(l))), said)
++    }
++    /// Gives whether it has come to that.
++    fn until(&self, what: &str) -> bool {
++        let end = Instant::now() + Duration::from_secs(20);
++        while Instant::now() < end {
++            if self.2.lock().unwrap().iter().any(|l| l.starts_with(what)) {
++                return true;
++            }
++            sleep(Duration::from_millis(2));
++        }
++        false
++    }
++    /// With SIGKILL. Gives the saves that somebody was told are safe.
++    fn killed(mut self) -> Vec<String> {
++        self.0.kill().unwrap();
++        self.0.wait().unwrap();
++        self.1.join().unwrap();
++        self.2.lock().unwrap().iter().filter_map(|l| l.strip_prefix("saved ")).map(Into::into).collect()
++    }
++}
++
++/// The first machine is killed in the middle of saves, and the second takes over. Both are killed and start again as they were set up, and in every other
++/// round the disk of the first is gone for good soon after. In the end the second leads, and the first follows.
++#[test]
++fn killed_at_any_moment_neither_machine_lacks_a_confirmed_save() {
++    if let Ok(is) = std::env::var(CHILD) {
++        let w: Vec<&str> = is.split(' ').collect();
++        let (dir, door) = (Path::new(w[1]), Path::new(w[2]));
++        return if w[0] == "leads" { leads(dir, door, w[3]) } else { follows(dir, door) };
++    }
++    let rounds: u64 = std::env::var("ROUNDS").map_or(8, |n| n.parse().unwrap());
++    let (r, mut confirmed, mut lost) = (&mut Random::new(5), 0, 0);
++    for round in 0..rounds {
++        let dir = Dir::new(&format!("two-kills-{round}"));
++        first(&dir.at("one")).commit(&open_source("s"), None).unwrap();
++        let mut a_while = |most| sleep(Duration::from_millis(r.below(most) as u64));
++        let (a, b) = (Runs::start(&dir, "leads", "one", 1), Runs::start(&dir, "follows", "two", 2));
++        assert!(a.until("whole"));
++        a_while(300);
++        let mut all = a.killed();
++        b.killed();
++        let b = Runs::start(&dir, "leads", "two", 3);
++        assert!(b.until("saved"));
++        a_while(300);
++        all.extend(b.killed());
++        let (a, b) = (Runs::start(&dir, "leads", "one", 4), Runs::start(&dir, "follows", "two", 5));
++        a_while(1000);
++        all.extend(a.killed());
++        b.killed();
++        if round % 2 == 1 {
++            std::fs::remove_dir_all(dir.at("one")).unwrap();
++        }
++        let (b, a) = (Runs::start(&dir, "leads", "two", 6), Runs::start(&dir, "follows", "one", 7));
++        let are_together = b.until("whole");
++        a_while(200);
++        all.extend(b.killed());
++        a.killed();
++        confirmed += all.len();
++        for at in ["one", "two"] {
++            let _ = std::fs::remove_file(dir.at(at).join(ON_TWO));
++            let e = if are_together { alone(&dir.at(at)).ok() } else { None };
++            lost += all.iter().filter(|s| !e.as_ref().is_some_and(|e| has(e, s))).count();
++        }
++    }
++    println!("{rounds} rounds, {} kills, {confirmed} saves confirmed, {lost} times one of the two lacks one", rounds * 7);
++    assert!(confirmed > 0);
++    assert_eq!(lost, 0, "of {confirmed} confirmed saves, looked for on both machines");
++}

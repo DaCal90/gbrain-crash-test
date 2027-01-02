@@ -1,0 +1,1022 @@
+diff --git a/rust-next/stage1-integrated/crates/gbrain-query/src/backup.rs b/rust-next/stage1-integrated/crates/gbrain-query/src/backup.rs
+index 610a2a0..3891376 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-query/src/backup.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-query/src/backup.rs
+@@ -6,7 +6,7 @@ use crate::records::Records;
+ use gbrain_git::mirror::{Branch, Mirror, checkout_of, has, has_lost_its_tip, how_to_fill, size_of};
+ use gbrain_records::LOGS;
+ use gbrain_records::access::Caller;
+-use gbrain_records::along::{COMMITS, FOLLOWS, NOT_WHOLE, ON_TWO, REPOSITORIES};
++use gbrain_records::along::{COMMITS, FOLLOWS, NOT_WHOLE, ON_TWO, REPOSITORIES, TOOK_OVER};
+ use gbrain_records::backup::{Forgotten, Gone, Living, put_back};
+ use gbrain_records::backups::{Backups, Folder, Kept, Made, Of, Room, Run, is_name, is_no_room};
+ use gbrain_records::beside::{NAME as NOT_IN_GIT, RESTORED_AS};
+@@ -42,9 +42,9 @@ const RESTORING: &str = "restoring";
+ 
+ /// Whatever a brain's folder has beside these is taken as it is. The store, its log and `not-in-git` go in as one moment, the index by itself, and the
+ /// repositories as commits. The rest is a running engine's, or about another machine that has the brain too, which a restored one hasn't.
+-const NOT_AS_A_FILE: [&str; 18] = [
++const NOT_AS_A_FILE: [&str; 19] = [
+     "records.redb", LOGS[0], LOGS[1], NOT_IN_GIT, RESTORED_AS, SEARCH, FILES, "lock", RESTORING, "engine.sock", "engine.log", ".engine", ".room", ON_TWO, NOT_WHOLE,
+-    FOLLOWS, COMMITS, REPOSITORIES,
++    FOLLOWS, TOOK_OVER, COMMITS, REPOSITORIES,
+ ];
+ 
+ /// What the brain says of a backup. Only what a restore can't find out itself.
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/src/along.rs b/rust-next/stage1-integrated/crates/gbrain-records/src/along.rs
+index 9bf932f..7ab8556 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-records/src/along.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-records/src/along.rs
+@@ -3,9 +3,16 @@
+ //! Wherever that ends, the folder there is as this one would be if the process had died at that write. A start gets over that anyway, so whoever takes
+ //! over opens the folder like any brain, and nothing has to be repaired or replayed in a way of its own.
+ //!
++//! After a pause the other folder lacks much, and until it has all of it, it's of no moment there was. So it catches up beside the brain that it had, and
++//! that one stays until the new one is whole.
++//!
+ //! That goes for what `Io` writes: the store, its log and `not-in-git`. The commits of the repositories go in the same line, each before the store hears
+ //! of it. Otherwise the store there could be at a commit that Git doesn't have, and the source would stop with `older_copy` until somebody brings it.
+ //!
++//! Only one of the two confirms saves, and the marks in both folders say which, so a restart doesn't forget it. Each time the other one takes over, a new
++//! turn begins. The first one of an older turn can't fill a folder of a newer one, and as long as the other one may have been whole it confirms nothing by
++//! itself: not after a restart, and not after the line was lost, until the other one has everything again.
++//!
+ //! The host sees to the search index and its own lists, and to the connection: nothing here is encrypted, and nobody is asked who he is.
+ 
+ use crate::disk::{Io, open_private, sync_dir};
+@@ -17,32 +24,144 @@ use std::borrow::Cow;
+ use std::fs::File;
+ use std::io::{self, BufReader, BufWriter, Read, Write};
+ use std::net::{Shutdown, TcpStream};
+-use std::os::unix::fs::{FileExt, MetadataExt};
++use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt};
+ use std::os::unix::net::UnixStream;
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
++use std::time::{Duration, Instant};
+ 
+ /// How much of a file is compared, and sent, at once.
+ const PIECE: usize = 1 << 20;
+ /// So much may wait to be sent. Then the next write waits as well.
+ const MOST_WAITING: usize = 64 << 20;
++/// So long a save waits for the other machine. Then nobody here can tell whether it has it, and the save says so, as when the line breaks. Whoever waits
++/// gives up at some moment too, a program that uses MCP often after 60 seconds, and would be told nothing at all.
++const PATIENCE: Duration = Duration::from_secs(10);
+ const HEAD: usize = 19;
+-/// Each of these says which brain it's about. This one is in the other folder as long as that isn't a whole brain: while it's being filled, or catches
+-/// up after a pause.
++/// Each of these says which brain it's about, and in which turn. This one is in the other folder until that has been a whole brain for the first time.
+ pub const NOT_WHOLE: &str = "not-whole";
+-/// This one is there for good.
++/// This one stays until somebody opens the folder as a brain.
+ pub const FOLLOWS: &str = "follows";
+-/// It's in this folder as long as a save needs both machines. The other one may have taken over since, so such a brain isn't opened alone.
++/// It's in this folder from the moment before the other one is whole. That one may have taken over since, so such a brain isn't opened alone.
+ pub const ON_TWO: &str = "on-two-machines";
+-fn mark(dir: &Path, name: &str, brain: &str) -> io::Result<()> {
+-    let f = open_private(&dir.join(name))?;
++/// This folder followed and was opened since. It may have saves that nobody else has, so nobody fills it any more.
++pub const TOOK_OVER: &str = "took-over";
++/// In the other folder, a folder in which it catches up. The brain that was whole before stays beside it, and can be opened, until this one is.
++pub const CATCHES_UP: &str = "catches-up";
++/// In there once it is: the names of its files.
++const COMPLETE: &str = "complete";
++/// Whole or not at all, also if this is cut short.
++fn put(dir: &Path, name: &str, what: &[u8]) -> io::Result<()> {
++    let new = dir.join(format!("{name}.new"));
++    let f = open_private(&new)?;
+     f.set_len(0)?;
+-    f.write_all_at(brain.as_bytes(), 0)?;
++    f.write_all_at(what, 0)?;
+     f.sync_all()?;
++    std::fs::rename(new, dir.join(name))?;
+     sync_dir(dir)
+ }
++/// In one go, so a crash leaves the mark as it was or as it is now.
++fn mark(dir: &Path, name: &str, brain: &str, turn: u64) -> io::Result<()> {
++    put(dir, name, format!("{brain} {turn}").as_bytes())
++}
++fn is_there(at: &Path) -> bool {
++    at.symlink_metadata().is_ok()
++}
++fn remove_if_there(at: &Path) -> io::Result<()> {
++    match std::fs::remove_file(at) {
++        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
++        _ => Ok(()),
++    }
++}
++fn unmark(dir: &Path, name: &str) -> io::Result<()> {
++    match std::fs::remove_file(dir.join(name)) {
++        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
++        _ => sync_dir(dir),
++    }
++}
++/// Which brain a folder has by its marks, its newest turn, and which of them counts.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++struct Marks {
++    brain: String,
++    turn: u64,
++    is: String,
++}
++impl Marks {
++    fn of(dir: &Path) -> io::Result<Option<Self>> {
++        let mut found: Option<Self> = None;
++        // The first one that is there counts. A crash can leave one of an older turn beside it.
++        for name in [NOT_WHOLE, ON_TWO, FOLLOWS, TOOK_OVER] {
++            let at = dir.join(name);
++            if !at.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= 32 + 1 + 20) {
++                continue;
++            }
++            let text = String::from_utf8_lossy(&std::fs::read(at)?).into_owned();
++            let Some((brain, turn)) = text.split_once(' ') else { continue };
++            if let (32, Ok(_), Ok(turn)) = (brain.len(), u128::from_str_radix(brain, 16), turn.parse()) {
++                let m = found.get_or_insert(Self { brain: brain.into(), turn, is: name.into() });
++                m.turn = m.turn.max(turn);
++            }
++        }
++        Ok(found)
++    }
++    /// The first turn in which another machine may fill this folder. One that saves needed both for was the first one of its turn itself.
++    fn may_be_filled(&self) -> u64 {
++        match &*self.is {
++            TOOK_OVER => u64::MAX,
++            ON_TWO => self.turn + 1,
++            _ => self.turn,
++        }
++    }
++}
++/// Its folder in this one, if it's ours.
++fn catches_up(dir: &Path) -> io::Result<Option<(PathBuf, Marks)>> {
++    let at = dir.join(CATCHES_UP);
++    if !at.symlink_metadata().is_ok_and(|m| m.is_dir()) {
++        return Ok(None);
++    }
++    Ok(Marks::of(&at)?.map(|m| (at, m)))
++}
++/// Puts what has caught up in the place of the brain before it, if it's complete. This can stop anywhere, and is done again then. Only for whoever has
++/// the folder's lock.
++fn settle(dir: &Path, io: &Io) -> io::Result<()> {
++    let Some((new, m)) = catches_up(dir)? else { return Ok(()) };
++    let names: Vec<String> = match std::fs::read(new.join(COMPLETE)) {
++        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
++        all => serde_json::from_slice(&all?)?,
++    };
++    for name in all_names().chain([REPOSITORIES]) {
++        let at = dir.join(name);
++        if is_there(&new.join(name)) {
++            io.put_in_place(&new.join(name), &at)?;
++        } else if !names.iter().any(|n| n == name) && is_there(&at) {
++            io.remove(&at)?;
++        }
++    }
++    mark(dir, FOLLOWS, &m.brain, m.turn)?;
++    for old in [ON_TWO, TOOK_OVER, NOT_WHOLE] {
++        unmark(dir, old)?;
++    }
++    clear(dir, &new)
++}
++/// Removes what is ours in there, and the folder if that was all.
++fn clear(dir: &Path, new: &Path) -> io::Result<()> {
++    // First, and for good: with it, the files of a brain that has gone on since would be put in order once more.
++    remove_if_there(&new.join(COMPLETE))?;
++    sync_dir(new)?;
++    for name in all_names().chain([REPOSITORIES, "repositories.new", "complete.new", "follows.new", FOLLOWS]) {
++        remove_if_there(&new.join(name))?;
++    }
++    match std::fs::remove_dir(new) {
++        Err(e) if e.kind() != io::ErrorKind::DirectoryNotEmpty => Err(e),
++        _ => sync_dir(dir),
++    }
++}
+ /// Asked before anything in the folder is opened or made.
+ pub(crate) fn may_open(dir: &Path, on_two: bool) -> crate::store::Result<()> {
++    let ours = catches_up(dir)?;
++    // Not while somebody follows in here.
++    let _only = ours.as_ref().map(|_| crate::store::only_one(dir)).transpose()?;
++    settle(dir, &Io::default())?;
+     if dir.join(NOT_WHOLE).exists() {
+         return crate::store::refuse("not_whole: this folder follows a brain on another machine and doesn't have all of it yet");
+     }
+@@ -52,7 +171,21 @@ pub(crate) fn may_open(dir: &Path, on_two: bool) -> crate::store::Result<()> {
+             dir.join(ON_TWO).display()
+         ));
+     }
+-    Ok(())
++    // It goes on from here with what was whole last, and what was to come after that would never be looked at again.
++    match ours {
++        Some((new, _)) if is_there(&new) => Ok(clear(dir, &new)?),
++        _ => Ok(()),
++    }
++}
++/// Once the folder is locked and its brain is open, before anything is confirmed. Whoever opens one that followed takes over, and a new turn begins.
++/// Gives whether saves need the other machine.
++pub(crate) fn opened(dir: &Path, brain: u128) -> io::Result<bool> {
++    if dir.join(FOLLOWS).exists() {
++        let turn = Marks::of(dir)?.map_or(0, |m| m.turn) + 1;
++        mark(dir, TOOK_OVER, &format!("{brain:032x}"), turn)?;
++        unmark(dir, FOLLOWS)?;
++    }
++    Ok(dir.join(ON_TWO).exists())
+ }
+ 
+ /// In the other folder: the commits of all repositories in one, and what is needed to make each of them again.
+@@ -93,8 +226,8 @@ line!(TcpStream, UnixStream);
+ 
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub enum Step {
+-    /// The first one: which brain it is.
+-    Of(String),
++    /// The first one: which brain it is, and in which turn.
++    Of(String, u64),
+     /// An empty file of this name, in the place of any that is there.
+     Make(String),
+     Write(String, u64, Vec<u8>),
+@@ -113,7 +246,7 @@ impl Step {
+     fn parts(&self) -> (u8, &str, u64, Cow<'_, [u8]>) {
+         let none = Cow::Borrowed(&[][..]);
+         match self {
+-            Self::Of(brain) => (10, brain, 0, none),
++            Self::Of(brain, turn) => (10, brain, *turn, none),
+             Self::Make(n) => (1, n, 0, none),
+             Self::Write(n, at, data) => (2, n, *at, data.into()),
+             Self::Resize(n, len) => (3, n, *len, none),
+@@ -179,7 +312,7 @@ fn unpack(from: &mut impl Read, before: &mut Sum) -> io::Result<Step> {
+             let (r, pack) = usize::try_from(n(3)).ok().and_then(|n| data.split_at_checked(n)).ok_or_else(|| wrong("a step that is cut off"))?;
+             Step::Commits(serde_json::from_slice(r)?, pack.to_vec())
+         }
+-        10 => Step::Of(name),
++        10 => Step::Of(name, n(3)),
+         _ => return Err(wrong("an unknown step")),
+     })
+ }
+@@ -190,6 +323,7 @@ type Sums = HashMap<String, Vec<Sum>>;
+ struct There {
+     files: Sums,
+     repositories: Repositories,
++    marks: Option<Marks>,
+ }
+ fn key(b: &Branch) -> String {
+     format!("{} {}", b.at.display(), b.name)
+@@ -211,9 +345,12 @@ fn piece(f: &File, n: u64) -> io::Result<Vec<u8>> {
+     b.truncate(have);
+     Ok(b)
+ }
+-fn goes_along(name: &str) -> bool {
++fn all_names() -> impl Iterator<Item = &'static str> {
+     use crate::beside::{NAME, RESTORED_AS};
+-    crate::log::FILES.contains(&name) || ["records.redb", "records.new", NAME, "not-in-git.new", RESTORED_AS].contains(&name)
++    crate::log::FILES.into_iter().chain(["records.redb", "records.new", NAME, "not-in-git.new", RESTORED_AS])
++}
++fn goes_along(name: &str) -> bool {
++    all_names().any(|n| n == name)
+ }
+ fn files(dir: &Path) -> io::Result<Vec<String>> {
+     let mut out = Vec::new();
+@@ -234,25 +371,33 @@ struct State {
+     has: HashSet<String>,
+     waiting: VecDeque<Vec<u8>>,
+     bytes: usize,
++    /// How much has gone out so far.
++    sent: u64,
+     before: Sum,
+     /// How many steps there have been, and how many of them the other side has on its disk.
+     made: u64,
+     there: u64,
+     /// The step a confirmed save waited for last.
+     needed: u64,
+-    /// The step at which the other folder is a whole brain. A save before that is confirmed without it.
++    /// The step at which the other folder is a whole brain.
+     whole: Option<u64>,
++    /// It's in the marks here that the other one may take over, so nothing is confirmed that it doesn't have. Before that, this one has the brain alone.
++    on_two: bool,
+     over: Option<String>,
+ }
+ 
+ /// This side of it.
+ pub struct Along {
+     dir: PathBuf,
++    brain: String,
++    turn: u64,
+     /// A save is confirmed once both machines have it on disk. If not, the other one may lack the last ones.
+     both: bool,
+     /// A change is made here and put in the line in one go, so the other folder never gets two in another order.
+     state: Mutex<State>,
+     moved: Condvar,
++    /// Also ends a write that the other side doesn't take.
++    hang_up: Box<dyn Fn() + Send + Sync>,
+     /// The repositories as the other side has them once it has all steps.
+     repositories: Mutex<Repositories>,
+ }
+@@ -263,34 +408,58 @@ impl std::fmt::Debug for Along {
+ }
+ impl Along {
+     /// `io` is that of the brain in `dir`, which may be in use. What the other folder lacks is sent by a thread of its own. `first` says with `commits`
+-    /// which repositories there are, and is called before the other folder is a whole brain.
++    /// which repositories there are, and is called before the other folder is a whole brain. Refuses with `taken_over` if the other one has gone on without
++    /// this one: then this one has to follow.
+     pub fn start(dir: &Path, brain: u128, io: &Io, to: impl Line, both: bool, first: impl FnOnce(&Self) -> io::Result<()> + Send + 'static) -> io::Result<Arc<Self>> {
+         let mut from = BufReader::new(to.twin()?);
+-        let There { files: sums, repositories } = read_there(&mut from)?;
++        let There { files: sums, repositories, marks } = read_there(&mut from)?;
++        let brain = format!("{brain:032x}");
++        let turn = Marks::of(dir)?.map_or(0, |m| m.turn);
++        let mut on_two = dir.join(ON_TWO).exists();
++        if on_two && !both {
++            return Err(wrong("on_two_machines: the other machine may have taken over, so saves have to wait for it"));
++        }
++        match marks.filter(|m| m.brain == brain) {
++            Some(m) if m.may_be_filled() > turn => {
++                return Err(wrong("taken_over: the other machine has gone on without this one and may have saves that only it has. Let this one follow it"));
++            }
++            None if on_two => {
++                return Err(wrong(&format!(
++                    "another_folder: the folder there doesn't have this brain, and the one that has it may still take over. If that one is gone for good, delete {} and start again",
++                    dir.join(ON_TWO).display()
++                )));
++            }
++            // It's whole, so it can take over from now on.
++            Some(m) if both && !on_two && m.is == FOLLOWS => {
++                mark(dir, ON_TWO, &brain, turn)?;
++                on_two = true;
++            }
++            _ => {}
++        }
+         let state = State {
+             names: HashMap::new(),
+             has: sums.keys().cloned().collect(),
+             waiting: VecDeque::new(),
+             bytes: 0,
++            sent: 0,
+             before: Sum::default(),
+             made: 0,
+             there: 0,
+             needed: 0,
+             whole: None,
++            on_two,
+             over: None,
+         };
+-        let brain = format!("{brain:032x}");
+-        if both {
+-            mark(dir, ON_TWO, &brain)?;
+-        }
+-        let me = Arc::new(Self { dir: dir.canonicalize()?, both, state: Mutex::new(state), moved: Condvar::new(), repositories: repositories.into() });
+-        Self::put(&mut me.state.lock().unwrap(), &Step::Of(brain));
++        let line = Mutex::new(to.twin()?);
++        let hang_up = Box::new(move || line.lock().unwrap().hang_up());
++        let dir = dir.canonicalize()?;
++        let me = Arc::new(Self { dir, brain, turn, both, state: Mutex::new(state), moved: Condvar::new(), hang_up, repositories: repositories.into() });
++        Self::put(&mut me.state.lock().unwrap(), &Step::Of(me.brain.clone(), turn));
+         // Waits for the writes that are under way. Every later one goes along.
+         *io.along.write().unwrap() = Some(me.clone());
+         let (sends, hears, fills) = (me.clone(), me.clone(), me.clone());
+         std::thread::spawn(move || {
+             let done = sends.send(&to);
+-            to.hang_up();
+             sends.ends(done);
+         });
+         std::thread::spawn(move || {
+@@ -306,10 +475,23 @@ impl Along {
+     }
+     fn ends(&self, how: io::Result<()>) {
+         let why = how.map_or_else(|e| e.to_string(), |()| "it was told to end".into());
+-        self.state.lock().unwrap().over.get_or_insert(why);
++        self.is_over(&mut self.state.lock().unwrap(), why);
++    }
++    fn is_over(&self, s: &mut State, why: String) {
++        s.over.get_or_insert(why);
++        (self.hang_up)();
+         self.moved.notify_all();
+     }
+-    /// The other side keeps what it has. Later saves are made without it.
++    /// Until something has moved. If that takes until `until`, the line is given up: nobody can tell a machine that is slow from one that is gone.
++    fn moves<'a>(&self, mut s: MutexGuard<'a, State>, until: Instant) -> MutexGuard<'a, State> {
++        let left = until.saturating_duration_since(Instant::now());
++        if left.is_zero() {
++            self.is_over(&mut s, format!("no answer in {} seconds", PATIENCE.as_secs()));
++            return s;
++        }
++        self.moved.wait_timeout(s, left).unwrap().0
++    }
++    /// The other side keeps what it has. Later saves are made without it, unless they need both.
+     pub fn end(&self) {
+         self.ends(Ok(()));
+     }
+@@ -325,9 +507,13 @@ impl Along {
+             }
+             let some = std::mem::take(&mut s.waiting);
+             drop(s);
+-            for b in some {
+-                to.write_all(&b)?;
+-                self.state.lock().unwrap().bytes -= b.len();
++            // A long one in pieces, so it can be seen that it moves.
++            for b in some.iter().flat_map(|b| b.chunks(PIECE)) {
++                to.write_all(b)?;
++                let mut s = self.state.lock().unwrap();
++                s.bytes -= b.len();
++                s.sent += b.len() as u64;
++                drop(s);
+                 self.moved.notify_all();
+             }
+             to.flush()?;
+@@ -336,7 +522,7 @@ impl Along {
+     fn hear(&self, from: &mut impl Read) -> io::Result<()> {
+         loop {
+             let mut n = [0; 8];
+-            from.read_exact(&mut n)?;
++            from.read_exact(&mut n).map_err(|e| if e.kind() == io::ErrorKind::UnexpectedEof { io::Error::other("the line has broken") } else { e })?;
+             self.state.lock().unwrap().there = u64::from_be_bytes(n);
+             self.moved.notify_all();
+         }
+@@ -354,17 +540,27 @@ impl Along {
+             return Ok(());
+         }
+         let pack = Mirror::pack(&new.branch, &new.also, &before).map_err(git_failed)?;
+-        Self::put(&mut self.room(), &Step::Commits(new.clone().into(), pack));
++        // The first ones can be many, and the other side needs its time for them. No save waits for it yet.
++        let is_first = self.state.lock().unwrap().whole.is_none();
++        Self::put(&mut self.room_for(is_first), &Step::Commits(new.clone().into(), pack));
+         self.moved.notify_all();
+         all.insert(key, new);
+         Ok(())
+     }
+     /// Sends the pieces that differ. Each is read and put in the line in one go, so it's never older than a change that went before it.
+     fn fill(&self, sums: &Sums) -> io::Result<()> {
++        // What has gone here since the other side got it.
++        let mut s = self.room_for(true);
++        for name in sums.keys().filter(|n| !is_there(&self.dir.join(n))) {
++            if s.has.remove(name) {
++                Self::put(&mut s, &Step::Remove(name.clone()));
++            }
++        }
++        drop(s);
+         for name in files(&self.dir)? {
+             let Ok(f) = File::open(self.dir.join(&name)) else { continue };
+             let known = sums.get(&name);
+-            let mut s = self.room();
++            let mut s = self.room_for(true);
+             // It may have gone, or got another name, since the folder was read. Then those steps are in the line.
+             let Some(name) = self.name(&mut s, &f)? else { continue };
+             Self::put(&mut s, &Step::Resize(name, f.metadata()?.len()));
+@@ -378,29 +574,50 @@ impl Along {
+                 if known.and_then(|k| k.get(at)) == Some(&short(Sha256::new_with_prefix(&b))) {
+                     continue;
+                 }
+-                let mut s = self.room();
++                let mut s = self.room_for(true);
+                 let Some(name) = self.name(&mut s, &f)? else { break };
+                 let b = piece(&f, n)?;
+                 Self::put(&mut s, &Step::Write(name, n * PIECE as u64, b));
+                 drop(s);
+                 self.moved.notify_all();
+             }
+-            let mut s = self.room();
++            let mut s = self.room_for(true);
+             if let Some(name) = self.name(&mut s, &f)? {
+                 Self::put(&mut s, &Step::Sync(name));
+             }
+         }
+-        let mut s = self.room();
++        let mut s = self.room_for(true);
++        // It has all this on its disk before saves wait for it. If they don't yet, the mark there says now that it isn't whole, and it may be from the next
++        // step on, also if nobody hears of that here any more. So the mark here comes in between.
++        let n = Self::put(&mut s, &Step::Ask);
++        self.moved.notify_all();
++        while s.there < n && s.over.is_none() {
++            s = self.moved.wait(s).unwrap();
++        }
++        if s.over.is_some() {
++            return Ok(());
++        }
++        if self.both && !s.on_two {
++            mark(&self.dir, ON_TWO, &self.brain, self.turn)?;
++            s.on_two = true;
++        }
+         s.whole = Some(Self::put(&mut s, &Step::Whole));
+         drop(s);
+         self.moved.notify_all();
+         Ok(())
+     }
+-    /// Once there is room for one more.
++    /// Once there is room for one more. Saves wait here too, so a line on which nothing moves any more is given up.
+     fn room(&self) -> MutexGuard<'_, State> {
++        self.room_for(false)
++    }
++    fn room_for(&self, patient: bool) -> MutexGuard<'_, State> {
+         let mut s = self.state.lock().unwrap();
++        let (mut sent, mut until) = (s.sent, Instant::now() + PATIENCE);
+         while s.bytes > MOST_WAITING && s.over.is_none() {
+-            s = self.moved.wait(s).unwrap();
++            if patient || s.sent != sent {
++                (sent, until) = (s.sent, Instant::now() + PATIENCE);
++            }
++            s = self.moves(s, until);
+         }
+         s
+     }
+@@ -472,20 +689,41 @@ impl Along {
+         self.moved.notify_all();
+         Ok(())
+     }
+-    /// Before something is confirmed that needs this step, or all there are by now: waits until the other side has it on disk.
++    /// Before something is confirmed that needs this step, or all there are by now: waits until the other side is whole and has it on disk, but not for ever.
+     pub fn wait(&self, step: Option<u64>) -> io::Result<()> {
+         let mut s = self.state.lock().unwrap();
+-        if !self.both || s.whole.is_none_or(|w| step.is_some_and(|n| n < w)) {
++        if !s.on_two {
+             return Ok(());
+         }
+         let step = step.unwrap_or_else(|| Self::put(&mut s, &Step::Ask));
+         self.moved.notify_all();
+         s.needed = s.needed.max(step);
+-        while s.there < step {
++        let until = Instant::now() + PATIENCE;
++        while s.whole.is_none_or(|w| s.there < w.max(step)) {
+             if let Some(why) = &s.over {
+-                return Err(io::Error::other(format!("the other machine doesn't have it: {why}")));
++                return Err(io::Error::other(format!("the other machine hasn't said that it has it: {why}")));
+             }
+-            s = self.moved.wait(s).unwrap();
++            s = self.moves(s, until);
++        }
++        Ok(())
++    }
++    /// Before anything is written that is to be confirmed: waits until the other side is whole. `Err` says why it won't be, and then nothing has changed.
++    pub(crate) fn ready(&self) -> Result<(), String> {
++        let mut s = self.state.lock().unwrap();
++        let until = Instant::now() + PATIENCE;
++        while s.on_two {
++            if let Some(why) = &s.over {
++                return Err(format!("is gone: {why}"));
++            }
++            if s.whole.is_some_and(|w| s.there >= w) {
++                break;
++            }
++            // Nothing is written yet, so this one is refused, and the other machine goes on catching up.
++            let left = until.saturating_duration_since(Instant::now());
++            if left.is_zero() {
++                return Err("is still catching up".into());
++            }
++            s = self.moved.wait_timeout(s, left).unwrap().0;
+         }
+         Ok(())
+     }
+@@ -521,6 +759,8 @@ fn read_there(from: &mut impl Read) -> io::Result<There> {
+ /// The other side: a folder that nobody can open as a brain while it follows.
+ pub struct Follower {
+     dir: PathBuf,
++    /// Where the steps go: into `CATCHES_UP`, and once that is whole into `dir`.
++    at: PathBuf,
+     io: Arc<Io>,
+     open: HashMap<String, File>,
+     _only: File,
+@@ -529,14 +769,18 @@ impl Follower {
+     /// In an empty folder, or one that followed before, or the one of a brain that another machine has taken over. `follow` leaves any other as it is.
+     pub fn new(dir: &Path, io: Arc<Io>) -> crate::store::Result<Self> {
+         let only = crate::store::only_one(dir)?;
+-        Ok(Self { dir: dir.canonicalize()?, io, open: HashMap::new(), _only: only })
++        let dir = dir.canonicalize()?;
++        settle(&dir, &io)?;
++        Ok(Self { at: dir.clone(), dir, io, open: HashMap::new(), _only: only })
+     }
+     /// Follows until the other side is gone. What it has confirmed since this was whole is here then, and whoever drops this can open the brain.
+     pub fn follow(&mut self, mut to: impl Line) -> io::Result<()> {
+         let whose = self.whose()?;
++        // It goes on where it stopped.
++        let from = catches_up(&self.dir)?.map_or(self.dir.clone(), |c| c.0);
+         let mut sums = Sums::new();
+-        for name in files(&self.dir)? {
+-            let f = File::open(self.dir.join(&name))?;
++        for name in files(&from)? {
++            let f = File::open(from.join(&name))?;
+             let mut all = Vec::new();
+             for n in 0.. {
+                 let b = piece(&f, n)?;
+@@ -547,10 +791,14 @@ impl Follower {
+             }
+             sums.insert(name, all);
+         }
++        let there = serde_json::to_vec(&There { files: sums, repositories: repositories_in(&from)?, marks: whose.clone() })?;
+         let mut from = BufReader::with_capacity(PIECE, to.twin()?);
+-        let there = serde_json::to_vec(&There { files: sums, repositories: repositories(&self.dir)? })?;
+         to.write_all(&(there.len() as u64).to_be_bytes())?;
+         to.write_all(&there)?;
++        // The other side has heard of it by now.
++        if whose.as_ref().is_some_and(|m| m.is == TOOK_OVER) {
++            return Err(wrong(&format!("took_over: {} has gone on without the other machine and may have saves that only it has, so it stays as it is. Let the other one follow it", self.dir.display())));
++        }
+         let (mut before, mut n) = (Sum::default(), 0_u64);
+         loop {
+             let step = match unpack(&mut from, &mut before) {
+@@ -559,9 +807,16 @@ impl Follower {
+             };
+             n += 1;
+             match (&step, n) {
+-                (Step::Of(brain), 1) if whose.as_ref().is_none_or(|w| w == brain) => {}
+-                (Step::Of(_), 1) => return Err(wrong("another_brain: this folder has another brain than the one that is to be copied here, and stays as it is")),
+-                (Step::Of(_), _) | (_, 1) => return Err(wrong("it doesn't say first which brain it is")),
++                (Step::Of(brain, turn), 1) => match &whose {
++                    Some(m) if m.brain != *brain => {
++                        return Err(wrong("another_brain: this folder has another brain than the one that is to be copied here, and stays as it is"));
++                    }
++                    Some(m) if m.may_be_filled() > *turn => {
++                        return Err(wrong("taken_over: this folder has the brain as it went on without that machine, and stays as it is"));
++                    }
++                    _ => {}
++                },
++                (Step::Of(..), _) | (_, 1) => return Err(wrong("it doesn't say first which brain it is")),
+                 _ => {}
+             }
+             self.make(&step)?;
+@@ -571,19 +826,13 @@ impl Follower {
+         }
+     }
+     /// Which brain this folder is known to have. Without a mark, a file with the name of one of ours is somebody else's, or has saves that only it has.
+-    fn whose(&self) -> io::Result<Option<String>> {
+-        for name in [NOT_WHOLE, FOLLOWS, ON_TWO] {
+-            let at = self.dir.join(name);
+-            if at.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 32) {
+-                let brain = std::fs::read_to_string(at)?;
+-                if u128::from_str_radix(&brain, 16).is_ok() {
+-                    return Ok(Some(brain));
+-                }
+-            }
++    fn whose(&self) -> io::Result<Option<Marks>> {
++        if let Some(m) = Marks::of(&self.dir)? {
++            return Ok(Some(m));
+         }
+         for f in std::fs::read_dir(&self.dir)? {
+             let name = f?.file_name().into_string().unwrap_or_default();
+-            if goes_along(&name) || [NOT_WHOLE, FOLLOWS, ON_TWO, COMMITS, REPOSITORIES].contains(&&*name) {
++            if goes_along(&name) || [NOT_WHOLE, FOLLOWS, ON_TWO, TOOK_OVER, COMMITS, REPOSITORIES, CATCHES_UP].contains(&&*name) {
+                 return Err(wrong(&format!("not_empty: {} has a {name} and isn't known to follow a brain, so it stays as it is. Name an empty folder", self.dir.display())));
+             }
+         }
+@@ -594,30 +843,54 @@ impl Follower {
+             return Err(wrong("a name that no file of a brain has"));
+         }
+         if !self.open.contains_key(name) {
+-            let at = self.dir.join(name);
+-            // A link would lead to a file that isn't in this folder.
+-            if at.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+-                return Err(wrong(&format!("not_a_file: {} is a link or a folder, and stays as it is", at.display())));
+-            }
++            let at = self.at.join(name);
++            is_file_or_free(&at)?;
+             self.open.insert(name.into(), open_private(&at)?);
+         }
+         Ok(&self.open[name])
+     }
++    /// Makes the folder in which it catches up, from what is here, or goes on with the one there is.
++    fn begins(&mut self, brain: &str, turn: u64) -> io::Result<()> {
++        if self.whose()?.is_none() {
++            mark(&self.dir, NOT_WHOLE, brain, turn)?;
++        }
++        for name in all_names().chain([REPOSITORIES]) {
++            is_file_or_free(&self.dir.join(name))?;
++        }
++        self.open.clear();
++        self.at = self.dir.join(CATCHES_UP);
++        match catches_up(&self.dir)? {
++            // One of an older turn is only what there is to begin with.
++            Some((at, m)) if m.brain == brain => return mark(&at, FOLLOWS, brain, turn),
++            None if !is_there(&self.at) => std::fs::DirBuilder::new().mode(0o700).create(&self.at)?,
++            // One that was cut short before it was marked.
++            None if self.at.symlink_metadata()?.is_dir() && self.at.read_dir()?.flatten().all(|f| f.file_name() == "follows.new") => {}
++            _ => return Err(wrong(&format!("not_ours: {} isn't known to be a brain that catches up, and stays as it is", self.at.display()))),
++        }
++        mark(&self.at, FOLLOWS, brain, turn)?;
++        sync_dir(&self.dir)?;
++        let copied = self.copies();
++        if copied.is_err() {
++            // It may be the room that is lacking, and the brain that is here needs some to be opened.
++            clear(&self.dir, &self.at)?;
++        }
++        copied.map_err(|e| io::Error::new(e.kind(), format!("the brain here can't be copied. While it catches up it needs room for it twice: {e}")))
++    }
++    fn copies(&self) -> io::Result<()> {
++        for name in files(&self.dir)?.iter().map(String::as_str).chain([REPOSITORIES]).filter(|n| is_there(&self.dir.join(n))) {
++            // Takes no room where the file system can share it.
++            std::fs::copy(self.dir.join(name), self.at.join(name))?;
++            self.io.sync(&File::open(self.at.join(name))?)?;
++        }
++        sync_dir(&self.at)
++    }
+     pub fn make(&mut self, step: &Step) -> io::Result<()> {
+         let io = self.io.clone();
+         match step {
+-            Step::Of(brain) => {
+-                // Until it has caught up, it's of no moment there was.
+-                mark(&self.dir, NOT_WHOLE, brain)?;
+-                mark(&self.dir, FOLLOWS, brain)?;
+-                if self.dir.join(ON_TWO).exists() {
+-                    std::fs::remove_file(self.dir.join(ON_TWO))?;
+-                }
+-                sync_dir(&self.dir)
+-            }
++            Step::Of(brain, turn) => self.begins(brain, *turn),
+             Step::Make(n) => {
+                 io.resize(self.file(n)?, 0)?;
+-                sync_dir(&self.dir)
++                sync_dir(&self.at)
+             }
+             Step::Write(n, at, data) => io.write(self.file(n)?, *at, data),
+             Step::Resize(n, len) => io.resize(self.file(n)?, *len),
+@@ -627,40 +900,49 @@ impl Follower {
+                 self.file(from)?;
+                 let f = self.open.remove(from).expect("it's open");
+                 self.open.insert(to.clone(), f);
+-                io.put_in_place(&self.dir.join(from), &self.dir.join(to))
++                io.put_in_place(&self.at.join(from), &self.at.join(to))
+             }
+             Step::Remove(n) => {
+                 self.file(n)?;
+                 self.open.remove(n);
+-                io.remove(&self.dir.join(n))?;
+-                sync_dir(&self.dir)
++                io.remove(&self.at.join(n))?;
++                sync_dir(&self.at)
+             }
+             Step::Whole => {
+-                let mark = self.dir.join(NOT_WHOLE);
+-                if mark.exists() {
+-                    std::fs::remove_file(mark)?;
+-                }
+-                sync_dir(&self.dir)
++                let mut names = files(&self.at)?;
++                names.extend(is_there(&self.at.join(REPOSITORIES)).then(|| REPOSITORIES.into()));
++                put(&self.at, COMPLETE, &serde_json::to_vec(&names)?)?;
++                // The files that are open keep being the same ones.
++                self.at.clone_from(&self.dir);
++                settle(&self.dir, &io)
+             }
+             Step::Ask => Ok(()),
+             Step::Commits(r, pack) => {
+-                let mut all = repositories(&self.dir)?;
++                let mut all = repositories_in(&self.at)?;
+                 let key = key(&r.branch);
+                 mirror(&self.dir).unpack(&r.branch, &r.also, pack, &gbrain_git::hash(key.as_bytes())).map_err(git_failed)?;
+                 all.insert(key, (**r).clone());
+-                let new = self.dir.join("repositories.new");
+-                let f = open_private(&new)?;
+-                f.set_len(0)?;
+-                f.write_all_at(&serde_json::to_vec(&all)?, 0)?;
+-                f.sync_all()?;
+-                std::fs::rename(new, self.dir.join(REPOSITORIES))?;
+-                sync_dir(&self.dir)
++                put(&self.at, REPOSITORIES, &serde_json::to_vec(&all)?)
+             }
+         }
+     }
+ }
++/// A link would lead to a file that isn't in this folder.
++fn is_file_or_free(at: &Path) -> io::Result<()> {
++    if at.symlink_metadata().is_ok_and(|m| !m.is_file()) {
++        return Err(wrong(&format!("not_a_file: {} is a link or a folder, and stays as it is", at.display())));
++    }
++    Ok(())
++}
+ /// The repositories that a folder that followed has, by where they were on the other machine. `Mirror::give` makes each of them again.
+ pub fn repositories(dir: &Path) -> io::Result<Repositories> {
++    if catches_up(dir)?.is_some_and(|c| is_there(&c.0.join(COMPLETE))) {
++        let _only = crate::store::only_one(dir).map_err(|e| io::Error::other(e.to_string()))?;
++        settle(dir, &Io::default())?;
++    }
++    repositories_in(dir)
++}
++fn repositories_in(dir: &Path) -> io::Result<Repositories> {
+     match std::fs::read(dir.join(REPOSITORIES)) {
+         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Repositories::new()),
+         all => Ok(serde_json::from_slice(&all?)?),
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/src/disk.rs b/rust-next/stage1-integrated/crates/gbrain-records/src/disk.rs
+index c85fa50..b75dd2b 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-records/src/disk.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-records/src/disk.rs
+@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
+ use std::io;
+ use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+ use std::path::Path;
+-use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering::Relaxed};
++use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering::Relaxed};
+ use std::sync::mpsc::{Receiver, Sender};
+ use std::sync::{Arc, Mutex, RwLock};
+ 
+@@ -28,6 +28,8 @@ pub struct Io {
+     unsynced: Mutex<Option<Unsynced>>,
+     /// Another folder that gets every change as well. A change holds this while it's made, so `Along::start` waits for those under way.
+     pub(crate) along: RwLock<Option<Arc<Along>>>,
++    /// The brain needs another machine to confirm a save, also as long as there is no line to it.
++    on_two: AtomicBool,
+ }
+ 
+ type Unsynced = HashMap<u64, (File, Vec<Undo>)>;
+@@ -53,6 +55,7 @@ impl Default for Io {
+             pause: Mutex::default(),
+             unsynced: Mutex::default(),
+             along: RwLock::default(),
++            on_two: AtomicBool::new(false),
+         }
+     }
+ }
+@@ -81,11 +84,11 @@ impl Io {
+         self.make(file, || file.write_all_at(data, offset), |n| Step::Write(n, offset, data.into()))?;
+         Ok(())
+     }
+-    /// The number of its step, for `Along::wait`. 0 if it goes nowhere else.
+-    fn make(&self, file: &File, change: impl FnOnce() -> io::Result<()>, step: impl FnOnce(String) -> Step) -> io::Result<u64> {
++    /// The line it went by, and the number of its step there, for `Along::wait`. `None` if it goes nowhere else.
++    fn make(&self, file: &File, change: impl FnOnce() -> io::Result<()>, step: impl FnOnce(String) -> Step) -> io::Result<Option<(Arc<Along>, u64)>> {
+         match &*self.along.read().unwrap() {
+-            Some(along) => along.change(file, change, step),
+-            None => change().map(|()| 0),
++            Some(along) => Ok(Some((along.clone(), along.change(file, change, step)?))),
++            None => change().map(|()| None),
+         }
+     }
+     pub fn sync(&self, file: &File) -> io::Result<()> {
+@@ -93,20 +96,46 @@ impl Io {
+     }
+     /// Also on the other machine, if there is one that a save waits for.
+     pub fn sync_both(&self, file: &File) -> io::Result<()> {
+-        let step = self.sync_here(file)?;
+-        self.wait(Some(step))
++        match self.sync_here(file)? {
++            // A new line counts its steps anew.
++            Some((along, step)) => along.wait(Some(step)),
++            None => self.wait(),
++        }
++    }
++    /// Until the other machine has everything there is by now. See `Along::wait`.
++    pub fn wait(&self) -> io::Result<()> {
++        let along = self.along.read().unwrap().clone();
++        match along {
++            Some(along) => along.wait(None),
++            None if self.on_two.load(Relaxed) => Err(io::Error::other("the other machine isn't there yet")),
++            None => Ok(()),
++        }
++    }
++    /// A brain was opened. No line goes on from before that.
++    pub(crate) fn opened(&self, on_two: bool) {
++        *self.along.write().unwrap() = None;
++        self.on_two.store(on_two, Relaxed);
+     }
+-    /// See `Along::wait`.
+-    pub fn wait(&self, step: Option<u64>) -> io::Result<()> {
++    /// Before anything is written that is to be confirmed, or something is confirmed that is there already. A brain on two machines that was started again,
++    /// or lost the line, may have saves that the other one lacks, and that one may have taken over. So it waits until that one has everything.
++    pub fn ready(&self) -> crate::store::Result<()> {
+         let along = self.along.read().unwrap().clone();
+-        along.map_or(Ok(()), |a| a.wait(step))
++        let why = match along {
++            Some(along) => match along.ready() {
++                Ok(()) => return Ok(()),
++                Err(why) => why,
++            },
++            None if self.on_two.load(Relaxed) => "isn't there yet".into(),
++            None => return Ok(()),
++        };
++        crate::store::refuse(format!("needs_the_other_machine: this brain is on two machines, and the other one {why}. Nothing is saved until it has everything"))
+     }
+     /// See `Along::commits`.
+     pub fn commits(&self, root: &Path, branch: &str, commit: &str) -> io::Result<()> {
+         let along = self.along.read().unwrap().clone();
+         along.map_or(Ok(()), |a| a.commits(root, branch, commit))
+     }
+-    fn sync_here(&self, file: &File) -> io::Result<u64> {
++    fn sync_here(&self, file: &File) -> io::Result<Option<(Arc<Along>, u64)>> {
+         self.step()?;
+         self.syncs.fetch_add(1, Relaxed);
+         if let Some(all) = self.unsynced.lock().unwrap().as_mut() {
+diff --git a/rust-next/stage1-integrated/crates/gbrain-records/src/engine.rs b/rust-next/stage1-integrated/crates/gbrain-records/src/engine.rs
+index 9c6a0aa..6a2df1a 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-records/src/engine.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-records/src/engine.rs
+@@ -35,7 +35,7 @@ pub struct Options {
+     pub answers_kept: u64,
+     /// For a brain that follows Git: what reads its files. Such a brain is made, and made again, by `rebuild`.
+     pub pages: Option<Arc<dyn Pages>>,
+-    /// The host starts `Along` with the other machine before anybody saves.
++    /// Also if saves need another machine. None is confirmed then before the host has started `Along` and that one has everything.
+     pub on_two: bool,
+ }
+ impl Default for Options {
+@@ -127,6 +127,8 @@ impl Engine {
+         store.map(|s| Self::on(s, dir, o)).transpose()
+     }
+     fn on(mut store: Store, dir: &Path, o: &Options) -> Result<Self> {
++        // Somebody may have filled the folder until it was locked.
++        along::may_open(dir, o.on_two)?;
+         store.answers_kept = o.answers_kept;
+         store.pages.clone_from(&o.pages);
+         let mut applied = store.snapshot()?.applied;
+@@ -176,6 +178,7 @@ impl Engine {
+         }
+         // The store knows which of them are in Git by now.
+         store.snapshot()?.unchecked().still_wait(&mut waiting)?;
++        o.io.opened(along::opened(dir, store.id())?);
+         let inner = Arc::new(Inner {
+             store,
+             log,
+@@ -316,7 +319,7 @@ impl Inner {
+                     .inspect_err(|_| self.stopped.store(true, SeqCst))?;
+             }
+             // Also if somebody else wrote it: this isn't confirmed before the other machine has it too.
+-            (self.store.io.wait(None)).inspect_err(|_| self.stopped.store(true, SeqCst))?;
++            (self.store.io.wait()).inspect_err(|_| self.stopped.store(true, SeqCst))?;
+         }
+         if is_purge {
+             answer["still_in"] = STILL_IN.as_slice().into();
+@@ -335,6 +338,7 @@ impl Inner {
+ 
+     /// Saves that arrive while another is being written go together as one write. `check` is for the first of `all`, and the answer is its.
+     fn log(&self, all: &[(&Change, Option<&str>)], check: Option<Check>) -> Result<Value> {
++        self.store.io.ready()?;
+         let answer = Answer::default();
+         let (mut new, mut check) = (Vec::new(), check);
+         for (change, request) in all {
+@@ -763,6 +767,7 @@ impl Inner {
+         self.with_git(|s| s.put_files(source, files, at))
+     }
+     fn with_git<T>(&self, files: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
++        self.store.io.ready()?;
+         let _one = self.checkpointing.lock().unwrap();
+         if self.stopped.load(SeqCst) {
+             return Err(Error::Storage("stopped after a disk error".into()));
+@@ -781,7 +786,7 @@ impl Inner {
+             self.write_beside(to)
+                 .inspect_err(|_| self.stopped.store(true, SeqCst))?;
+         }
+-        (self.store.io.wait(None)).inspect_err(|_| self.stopped.store(true, SeqCst))?;
++        (self.store.io.wait()).inspect_err(|_| self.stopped.store(true, SeqCst))?;
+         Ok(done)
+     }
+ 
+diff --git a/rust-next/stage1-integrated/crates/gbrain-sources/src/lib.rs b/rust-next/stage1-integrated/crates/gbrain-sources/src/lib.rs
+index 028e020..f7617c6 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-sources/src/lib.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-sources/src/lib.rs
+@@ -695,7 +695,12 @@ impl Inner {
+         page.map_or(Ok(false), |t| v.unchecked().was_purged(&t.content))
+     }
+ 
++    /// What became of a save. After a restart, one that nobody was told of may be here and not on the other machine that has this brain.
+     pub fn known(&self, id: &str) -> Result<Option<Known>> {
++        self.engine.store.io.ready()?;
++        self.known_here(id)
++    }
++    fn known_here(&self, id: &str) -> Result<Option<Known>> {
+         let go = self.for_private();
+         let waiting = self.engine.look(|all| {
+             let (n, w) = all.iter().find(|(_, w)| w.saving.save.id == id)?;
+@@ -1206,7 +1211,7 @@ impl Inner {
+     ) -> Result<Known> {
+         let id = it.save.id.clone();
+         for s in with {
+-            if self.known(&s.save.id)?.is_some() {
++            if self.known_here(&s.save.id)?.is_some() {
+                 return refuse("idempotency_conflict");
+             }
+         }
+@@ -1229,7 +1234,7 @@ impl Inner {
+         }
+         self.news.lock().unwrap().saves += 1;
+         self.wake.notify_all();
+-        self.known(&id)?.map_or_else(
++        self.known_here(&id)?.map_or_else(
+             || Err(Error::Storage(format!("{id} was saved and isn't there"))),
+             Ok,
+         )
+diff --git a/rust-next/stage1-integrated/crates/gbrain-sources/src/moves.rs b/rust-next/stage1-integrated/crates/gbrain-sources/src/moves.rs
+index 06ccfd7..746d27a 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-sources/src/moves.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-sources/src/moves.rs
+@@ -72,7 +72,7 @@ impl Inner {
+             };
+             if let Some(id) = takes_out(&s.repo.message(&gone)?, &path) {
+                 // A brain that was made again from an older backup can have it nowhere else. Then this history is all that's left of it.
+-                return Ok(self.known(id)?.is_some());
++                return Ok(self.known_here(id)?.is_some());
+             }
+             let Some(next) = s.repo.renamed(&gone, &path)? else {
+                 return Ok(false);
+@@ -156,7 +156,7 @@ impl Inner {
+         let known = self.write(&it, &with, check)?;
+         drop(locks);
+         self.round_of(to).ok();
+-        Ok(self.known(&known.id)?.unwrap_or(known))
++        Ok(self.known_here(&known.id)?.unwrap_or(known))
+     }
+     fn is_from_a_copy(&self, m: &Move) -> Result<bool> {
+         let Some(slug) = self.pages.slug(&m.path) else {
+diff --git a/rust-next/stage1-integrated/crates/gbrain-sources/src/work.rs b/rust-next/stage1-integrated/crates/gbrain-sources/src/work.rs
+index 922429a..6bf342f 100644
+--- a/rust-next/stage1-integrated/crates/gbrain-sources/src/work.rs
++++ b/rust-next/stage1-integrated/crates/gbrain-sources/src/work.rs
+@@ -667,7 +667,7 @@ impl Inner {
+             if self.engine.look(|all| all.values().any(is_it)) {
+                 return Ok(());
+             }
+-            if self.known(&it.save.id)?.is_none() {
++            if self.known_here(&it.save.id)?.is_none() {
+                 break;
+             }
+             it.save.id = format!("{first}-{n}");
