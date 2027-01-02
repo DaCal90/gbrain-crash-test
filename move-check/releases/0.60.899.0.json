@@ -18,9 +18,10 @@
    "people/zoë-brandt, first saved on the Rust engine"
   ],
   "fact without its successor": [
-   "in the rows, facts.succession: facts 3",
-   "in the rows, facts.succession: facts 4",
-   "in the rows, facts.succession: facts 5"
+   "in the rows, facts.succession: \"An entry has at least two sentences.\" on docs/guides/kite-chronicle",
+   "in the rows, facts.succession: \"Nobody counts on Mondays.\" on docs/guides/visitor-counter",
+   "in the rows, facts.succession: \"The foreman notes how long it was.\" on docs/guides/moving-the-sewing-room",
+   "one before the move and one on Rust"
   ],
   "link is back": [
    "in the rows, links.rows: the link from docs/guides/repair-codes to docs/guides/copying-a-pattern",

@@ -10,9 +10,9 @@ This is what runs without options. It asks what the owner of a brain would mind 
 - two people and an agent who save while `engine back` runs
 - `engine move` and `engine back` killed with `kill -9` and run again, while people save
 - an agent that sends old calls again with their `request_id`
-- two brains that take the same steps, and only one of them moves. What is wrong in both is no fault of the move
+- two brains that take the same steps, and only one of them moves. What is wrong in both is no fault of the move. They are asked as soon as the brain is back, because `gbrain dream`, or an agent that connects, puts some things right again. That counts as wrong all the same, and the answer says that it was right afterwards
 
-The report goes to standard output, and its first line is the answer: `NOTHING LOST`, `LOST OR WRONG` with what and where, or `NOT PROVEN` with the reason. Then comes what is `NEW` since the last release, or `STILL LOSES SAVES` when a confirmed save is gone that was gone there too, each fault with the commands that show it in any new brain, what nobody knows, and the limits that GBrain's own guide names. Those never make it red. Progress goes to standard error. A part that isn't done after 45 minutes is ended, the answer says `NOT FINISHED`, and `--minutes 90` gives each part more time. The words around a link are looked at only with `--full`.
+The report goes to standard output, and its first line is the answer: `NOTHING LOST`, `LOST OR WRONG` with what and where, or `NOT PROVEN` with the reason. Then comes what is `NEW` since the last release, or `STILL LOSES SAVES` when a confirmed save is gone that was gone there too, each fault with the commands that show it in any new brain, what nobody knows, with each save that nobody could read, and the limits that GBrain's own guide names. Those never make it red. Progress goes to standard error. A part that isn't done after 45 minutes is ended, the answer says `NOT FINISHED`, and `--minutes 90` gives each part more time. The words around a link are looked at only with `--full`.
 
 The last lines of the report say how long each part took. The engine is built once for each commit.
 

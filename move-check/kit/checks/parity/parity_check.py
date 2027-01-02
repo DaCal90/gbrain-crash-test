@@ -198,6 +198,9 @@ class Tally:
 
 class Report:
     def __init__(self, show_text): self.show_text, self.checks, self.omissions, self.doubt, self.key, self.revision = show_text, [], [], {}, b'', None
+    def called(self, name, there, here=None):
+        """A page or a fact in a list of what is wrong, by its name and its row. With the row alone another fact said before it would change which one is meant, and two releases are held against each other by these names. Without leave to show texts it is the row."""
+        return f"{name} ({f'{here}, ' if here else ''}{there})" if self.show_text else f'{here} ({there})' if here else there
     def show(self, v):
         if isinstance(v, (list, tuple, set)): return [self.show(x) for x in (sorted(v, key=str) if isinstance(v, set) else v)][:20]
         if v is None or isinstance(v, (bool, int, Decimal, float)): return float(v) if isinstance(v, Decimal) else v
@@ -431,7 +434,7 @@ def back(ev, r):
     called = collections.defaultdict(list)
     for key, _, p in W.each('page'): called[p['source'], p['slug']].append((not p.get('deleted_at'), p.get('updated_lsn') or 0, int(key)))
     current = {name: max(all_)[2] for name, all_ in called.items()}; name_of = {n: name for name, all_ in called.items() for _, _, n in all_}
-    here = {(p['source_id'], p['slug']): (int(k), p) for k, _, p in R.each('pages')}
+    here = {(p['source_id'], p['slug']): (int(k), p) for k, _, p in R.each('pages')}; where = lambda source, slug: slug if source in (None, 'default') else f'{source}:{slug}'
     facts_of = {x.name: collections.defaultdict(list) for x in (M, W)}
     for x in (M, W):
         for key, _, f in x.each('fact'): facts_of[x.name][f.get('page') or 0].append(canon(f))
@@ -443,9 +446,9 @@ def back(ev, r):
         ('updated_dates', 'when a page was last saved, or deleted'), ('created_dates', 'when a page was first saved'), ('visibility', 'no private page or row open'), ('tags', 'the tags of each page')))
     rows.numbers['names'] = (len(current), len(here))
     for i, (name, n) in enumerate(sorted(current.items()), 1):
-        q, body = W.get('page', n), W.get('body', n) or {}; rows.same(); label = f'page {n} there'
+        q, body = W.get('page', n), W.get('body', n) or {}; rows.same(); label = r.called(where(*name), f'page {n} there')
         if name not in here: rows.fail(label, 'row', 'there', 'missing', 'missing'); continue
-        k, p = here[name]; label = f'pages {k} (page {n} there)'; reused = n > copied_to and B.get('pages', k) is not None
+        k, p = here[name]; label = r.called(where(*name), f'page {n} there', f'pages {k}'); reused = n > copied_to and B.get('pages', k) is not None
         if bool(q.get('deleted_at')) != bool(p.get('deleted_at')): rows.fail(label, 'deleted', 'deleted' if q.get('deleted_at') else 'live', 'deleted' if p.get('deleted_at') else 'live', 'deleted_or_not')
         for a, b in (('kind', 'type'), ('title', 'title')): fields.equal(label, b, blank(q.get(a)), blank(p.get(b)))
         a, b = plain(q.get('frontmatter') or {}), plain(p.get('frontmatter') or {}); said = a.pop('tags', None); b.pop('tags', None); private = (a.pop('visibility', None) == 'private', b.pop('visibility', None) == 'private')
@@ -479,7 +482,7 @@ def back(ev, r):
         if more and want <= its and (ALSO[at] == more if at in ALSO else more <= {t['tag'] for _, t in B.of('tags', k)}): tags.same(); tags.explained['a tag that was taken out of the header of a page stays, as in a brain that never moved'] += len(more)
         elif more and want <= its and at in ALSO and ALSO[at] is None: tags.unknown(label, 'tags', sorted(want), sorted(its), 'not_tried_without_a_move')
         elif its or want: tags.equal(label, 'tags', want, its)
-    for name in sorted(here.keys() - current.keys()): rows.fail(f'pages {here[name][0]}', 'row', 'missing', 'there', 'extra')
+    for name in sorted(here.keys() - current.keys()): rows.fail(r.called(where(*name), f'pages {here[name][0]}'), 'row', 'missing', 'there', 'extra')
     rows.done('Every page is there, live or deleted as on the engine, and no other.', 'Pages are missing, extra, or deleted on one side only.'); fields.done('The same.', 'Fields of a page differ.'); text.done('Every page says the same.', 'The text of a page differs.')
     saved.done('The same.', 'A page that was changed on the engine counts here as saved when it came back, not when somebody saved it.'); made.done('The same.', 'A page has another first day.'); marks.done('The same.', 'Something private is open here.'); tags.done('The same.', 'Tags differ.')
 
@@ -548,7 +551,7 @@ def back(ev, r):
 
     names = 'rows fields dates_in_force recorded_dates succession visibility forgotten'.split()
     rows, fields, force, recorded, chain, marks, gone = (r.tally(S, f'facts.{n}', w) for n, w in zip(names, ('every fact that the engine has, and no other', 'claim, kind, subject, page, confidence', 'valid_from and valid_until', 'created_at and expired_at', 'which fact took whose place', 'no private fact open', 'what was forgotten on the engine isn\'t live here')))
-    taken, ident = set(), {}; new = collections.defaultdict(list)
+    taken, ident = set(), {}; new = collections.defaultdict(list); said = lambda source, slug, text: f'"{text if len(text) < 101 else text[:99]+"…"}" on {where(source, slug) if slug else "no page"}'
     for key, _, f in R.each('facts'):
         if B.get('facts', key) is None: new[f['source_id'], f.get('entity_slug') or '', f['fact']].append(key)
     for key, _, g in W.each('fact'):
@@ -557,9 +560,9 @@ def back(ev, r):
         else: same = new.get((g['source'], g.get('subject') or '', g['text'])) or []; ident[n] = same.pop(0) if same else None
     rows.numbers['rows'] = (W.count('fact'), R.count('facts'))
     for key, _, g in W.each('fact'):
-        n = int(key); f = R.get('facts', ident[n]) if ident[n] else None; rows.same(); label = f'fact {n} there'
+        n = int(key); f = R.get('facts', ident[n]) if ident[n] else None; rows.same(); label = r.called(said(g['source'], g.get('on'), g['text']), f'fact {n} there')
         if f is None: rows.fail(label, 'row', 'there', 'missing', 'missing'); continue
-        label = f'facts {ident[n]} (fact {n} there)'; taken.add(ident[n]); old = B.get('facts', ident[n]) if n <= copied_to else None
+        label = r.called(said(g['source'], g.get('on'), g['text']), f'fact {n} there', f'facts {ident[n]}'); taken.add(ident[n]); old = B.get('facts', ident[n]) if n <= copied_to else None
         for a, b in (('text', 'fact'), ('kind', 'kind'), ('source', 'source_id'), ('subject', 'entity_slug'), ('on', 'source_markdown_slug')): fields.equal(label, b, blank(g.get(a)), blank(f.get(b)))
         fields.equal(label, 'confidence', single(g.get('confidence')), single(f.get('confidence')))
         for col in ('valid_from', 'valid_until'):
@@ -582,13 +585,13 @@ def back(ev, r):
     for key, _, f in B.each('facts'):
         if W.get('fact', after + int(key)) is not None: continue
         gone.same(); taken.add(key); now = R.get('facts', key)
-        if now is not None and not now.get('expired_at'): gone.fail(f'facts {key}', 'expired_at', 'ended', 'live', 'came_back')
+        if now is not None and not now.get('expired_at'): gone.fail(r.called(said(f['source_id'], f.get('source_markdown_slug'), f['fact']), f'facts {key}'), 'expired_at', 'ended', 'live', 'came_back')
     bodies = {}
     for key, _, f in R.each('facts'):
         if key in taken: continue
         name = (f['source_id'], f.get('source_markdown_slug')); bodies.setdefault(name, fence_rows((W.get('body', current.get(name)) or {}).get('truth')))
         if f.get('expired_at') and any(x['struck'] and x['claim'].replace('\\|', '|') == f['fact'] for x in bodies[name]): gone.same(); rows.explained['said and forgotten again on the engine: the page there has its struck row, and it isn\'t live here'] += 1
-        else: rows.fail(f'facts {key}', 'row', 'missing', 'live' if not f.get('expired_at') else 'ended', 'extra')
+        else: rows.fail(r.called(said(f['source_id'], f.get('source_markdown_slug'), f['fact']), f'facts {key}'), 'row', 'missing', 'live' if not f.get('expired_at') else 'ended', 'extra')
     want = collections.Counter(canon(x) for _, _, x in B.each('fact_withdrawals')); have = collections.Counter(canon(x) for _, _, x in R.each('fact_withdrawals')); gone.same(sum(want.values()))
     for _ in (want - have): gone.fail('fact_withdrawals', 'row', 'there', 'missing', 'mark_lost')
     rows.done('Every fact is there, and no other.', 'Facts are missing or extra.'); fields.done('The same.', 'A fact says something else.'); force.done('Every fact holds from and until the same moment.', 'A fact holds from or until another moment than on the engine.')

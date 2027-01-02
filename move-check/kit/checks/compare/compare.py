@@ -364,6 +364,8 @@ class Side:
         self.case('pages', 'a page that was deleted on Rust and restored', ['opens', 'products/lantern-kite', 'The lamp was fitted by'], 'it opens'); self.run('delete', GONE, '--expected-revision', self.run('get', GONE, '--json')['revision'], '--json'); self.case('pages', f'{GONE}, deleted on Rust', ['opens', GONE, 'is on the quay'], "it isn't there")
         if self.name == 'trip': b = self.run('engine', 'back', '--json'); self.back = {'held': [f"{h.get('name')}: {h.get('how')}" for h in (b.get('brought_back') or {}).get('held') or []]}
         self.cases = {k: v for k, v in self.cases.items() if k[0] in ('pages', 'facts', 'dates', 'tags', 'replacements', 'private marks') or v[0][0] == 'edges'}   # and the links that somebody made by hand, which stand in no text. The rest is for --full
+        # An agent that connects makes gbrain read its facts again, and that puts a missing successor back. So what an agent can see is asked last.
+        self.cases = dict(sorted(self.cases.items(), key=lambda one: one[1][0][0] == 'agent'))
         now = lambda: datetime.now(timezone.utc).isoformat(timespec='seconds'); self.looks.append({'phase': PHASES[3], 'at': now(), 'answers': (first := self.answers())})
         if self.name == 'stay': return
         self.cases = {(a['subject'], a['case']): self.cases[a['subject'], a['case']] for a in first if a.get('got') != a['want'] or 'got' not in a}; self.run('dream', '--phase', 'extract_facts', '--json'); self.looks.append({'phase': PHASES[4], 'at': now(), 'answers': self.answers()})
